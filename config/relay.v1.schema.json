@@ -6,6 +6,7 @@
     "egress": {
       "$ref": "#/$defs/Egress",
       "default": {
+        "allow_private_destinations": false,
         "interface": null,
         "nat_ipv4": true,
         "nat_ipv6": true,
@@ -34,6 +35,17 @@
       "type": "integer",
       "format": "uint32",
       "minimum": 0
+    },
+    "services": {
+      "$ref": "#/$defs/Services",
+      "default": {
+        "tcp": [
+          53
+        ],
+        "udp": [
+          53
+        ]
+      }
     }
   },
   "additionalProperties": false,
@@ -45,6 +57,11 @@
     "Egress": {
       "type": "object",
       "properties": {
+        "allow_private_destinations": {
+          "description": "Let clients reach private networks behind the gateway, such as a home\nnetwork. Cloud metadata services use such addresses too.",
+          "type": "boolean",
+          "default": false
+        },
         "interface": {
           "description": "Network interface for outgoing traffic. Uses the default route when unset.",
           "type": [
@@ -96,6 +113,13 @@
         "private_key_file": {
           "description": "File that holds the WireGuard private key. Keys never go in this file.",
           "type": "string"
+        },
+        "public_endpoint": {
+          "description": "Public IP address and port of this gateway. `veilrelay peer add` writes\nit into client configurations. A host name does not work there, because\na client has no DNS before it is connected.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,
@@ -140,6 +164,37 @@
         "public_key",
         "allowed_ips"
       ]
+    },
+    "Services": {
+      "description": "Ports on the gateway itself that clients may reach through the tunnel.\nEverything else on the gateway is closed to them.",
+      "type": "object",
+      "properties": {
+        "tcp": {
+          "type": "array",
+          "default": [
+            53
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "udp": {
+          "type": "array",
+          "default": [
+            53
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

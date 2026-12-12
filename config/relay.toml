@@ -1,5 +1,5 @@
 # Example Relay configuration with two clients.
-# `veilrelay check` validates this file. Forwarding arrives in Phase 2.
+# `veilrelay check` validates this file. `veilrelay peer add` adds clients.
 
 schema_version = 1
 
@@ -7,12 +7,21 @@ schema_version = 1
 name = "veilrelay0"
 addresses = ["10.77.0.1/24", "fd77::1/64"]
 listen_port = 51820
+# Example address. Replace it with the address that clients connect to.
+public_endpoint = "203.0.113.10:51820"
 private_key_file = "/etc/veilrelay/private.key"
 
 [egress]
+# interface = "eth0"   # The interface of the default route when unset
 nat_ipv4 = true
 nat_ipv6 = true
 peer_to_peer = false
+allow_private_destinations = false
+
+[services]
+# Ports on this gateway that clients may use. 53 is Umbra.
+tcp = [53]
+udp = [53]
 
 [limits]
 max_peers = 64

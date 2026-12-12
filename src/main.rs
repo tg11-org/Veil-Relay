@@ -1,15 +1,22 @@
 //! `veilrelay`: the Veil gateway.
 //!
-//! This version validates configuration and checks the system. It cannot
-//! forward traffic yet, and it never changes network settings.
+//! `up` accepts the configured WireGuard clients and forwards their traffic.
+//! `down` undoes every change. See docs/design.md.
+
+#[cfg(not(target_os = "linux"))]
+compile_error!("veilrelay currently supports Linux only");
 
 mod config;
+mod firewall;
+mod gateway;
 mod host;
+mod peers;
+mod sys;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
@@ -18,15 +25,9 @@ use crate::config::Config;
 /// Version of the machine-readable output, defined in the Veil repository
 /// (docs/protocols/component-contract.md).
 const CONTRACT_VERSION: u32 = 1;
-/// Exit status for features that do not exist yet (EX_UNAVAILABLE).
-const EXIT_UNAVAILABLE: u8 = 69;
 
 #[derive(Parser)]
-#[command(
-    name = "veilrelay",
-    version,
-    about = "Relay, the Veil gateway. This version cannot forward traffic yet."
-)]
+#[command(name = "veilrelay", version, about = "Relay, the Veil gateway")]
 struct Cli {
     /// Configuration file
     #[arg(
@@ -50,14 +51,34 @@ enum Command {
     Check,
     /// Check what this system provides, without changing anything
     Doctor,
-    /// [unavailable] Start the gateway (Phase 2)
+    /// Start the gateway
     Up,
-    /// [unavailable] Stop the gateway (Phase 2)
+    /// Apply a changed configuration. Unchanged clients stay connected
+    Reload,
+    /// Stop the gateway and undo its changes
     Down,
-    /// Show the gateway state
+    /// Show the gateway state and its clients
     Status,
+    /// Add or remove clients
+    #[command(subcommand)]
+    Peer(PeerCommand),
+    /// Create the private key file and print the public key
+    Genkey,
     /// Show version information
     Version,
+}
+
+#[derive(Subcommand)]
+enum PeerCommand {
+    /// Add a client, and print its configuration for veil-cloak
+    Add {
+        name: String,
+        /// Printed by "veil-cloak genkey" on the client
+        #[arg(long)]
+        public_key: String,
+    },
+    /// Remove a client. Its access ends immediately
+    Remove { name: String },
 }
 
 struct Report {
@@ -117,22 +138,35 @@ fn execute(cli: &Cli) -> Result<Report> {
                 data: json!({ "checks": checks }),
             }
         }
-        Command::Up | Command::Down => Report {
-            exit: EXIT_UNAVAILABLE,
-            text: String::new(),
-            data: json!({
-                "error": "the gateway is not implemented yet; it is planned for phase 2",
-                "unavailable": true,
-            }),
-        },
-        Command::Status => Report {
-            exit: 0,
-            text: "not running; this version cannot forward traffic".into(),
-            data: json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "state": "not-implemented",
-            }),
-        },
+        Command::Up => {
+            let config = Config::load(&cli.config)?;
+            gateway::up(&config)?;
+            running("running", &config)
+        }
+        Command::Reload => {
+            let config = Config::load(&cli.config)?;
+            gateway::reload(&config)?;
+            running("reloaded", &config)
+        }
+        Command::Down => {
+            gateway::down()?;
+            Report {
+                exit: 0,
+                text: "stopped".into(),
+                data: json!({ "state": "stopped" }),
+            }
+        }
+        Command::Status => status(cli)?,
+        Command::Peer(ref command) => peer(cli, command)?,
+        Command::Genkey => {
+            let file = Config::load(&cli.config)?.interface.private_key_file;
+            let public = sys::generate_key(&file)?;
+            Report {
+                exit: 0,
+                text: format!("created {}\npublic key: {public}", file.display()),
+                data: json!({ "private_key_file": file, "public_key": public }),
+            }
+        }
         Command::Version => Report {
             exit: 0,
             text: format!("veilrelay {}", env!("CARGO_PKG_VERSION")),
@@ -141,5 +175,81 @@ fn execute(cli: &Cli) -> Result<Report> {
                 "config_schema_version": config::SCHEMA_VERSION,
             }),
         },
+    })
+}
+
+fn running(what: &str, config: &Config) -> Report {
+    Report {
+        exit: 0,
+        text: format!("{what} with {} peers", config.peers.len()),
+        data: json!({ "state": "running", "peers": config.peers.len() }),
+    }
+}
+
+fn status(cli: &Cli) -> Result<Report> {
+    let status = gateway::status(&Config::load(&cli.config)?)?;
+    let mut data = serde_json::to_value(&status)?;
+    data["version"] = json!(env!("CARGO_PKG_VERSION"));
+    let mut text = format!("state: {}", data["state"].as_str().unwrap_or_default());
+    for peer in &status.peers {
+        let seen = match peer.seconds_since_handshake {
+            _ if peer.connected => "connected".to_owned(),
+            Some(seconds) => format!("last seen {} minutes ago", seconds / 60),
+            None => "not seen since the gateway started".to_owned(),
+        };
+        text.push_str(&format!(
+            "\n{}: {seen}, {} bytes received, {} bytes sent",
+            peer.name, peer.received_bytes, peer.sent_bytes
+        ));
+    }
+    Ok(Report {
+        exit: u8::from(status.state == gateway::Phase::Damaged),
+        text,
+        data,
+    })
+}
+
+fn peer(cli: &Cli, command: &PeerCommand) -> Result<Report> {
+    gateway::require_root()?;
+    let path = cli.config.display();
+    let text =
+        std::fs::read_to_string(&cli.config).with_context(|| format!("cannot read {path}"))?;
+    let (text, mut report) =
+        change_peers(&text, command).with_context(|| format!("{path} was not changed"))?;
+    peers::replace_file(&cli.config, &text)?;
+    let running = gateway::is_running()?;
+    if running {
+        gateway::reload(&Config::parse(&text)?).with_context(|| {
+            format!("{path} was changed, but the running gateway was NOT updated")
+        })?;
+    }
+    report.data["applied"] = json!(running);
+    Ok(report)
+}
+
+fn change_peers(text: &str, command: &PeerCommand) -> Result<(String, Report)> {
+    Ok(match command {
+        PeerCommand::Add { name, public_key } => {
+            let (text, addresses) = peers::add(text, name, public_key)?;
+            let config = Config::parse(&text)?;
+            let key = sys::read_private_key(&config.interface.private_key_file)?;
+            let gateway_key = sys::run_with_input("wg", &["pubkey"], &key)?;
+            let client = peers::client_config(&config, gateway_key.trim(), &addresses)?;
+            let data = json!({ "name": name, "addresses": addresses, "client_config": client });
+            let report = Report {
+                exit: 0,
+                text: client,
+                data,
+            };
+            (text, report)
+        }
+        PeerCommand::Remove { name } => {
+            let report = Report {
+                exit: 0,
+                text: format!("removed {name}"),
+                data: json!({ "name": name }),
+            };
+            (peers::remove(text, name)?, report)
+        }
     })
 }
