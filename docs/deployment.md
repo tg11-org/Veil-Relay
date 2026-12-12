@@ -64,6 +64,10 @@ This prints the client's `cloak.toml`, which contains no secret. A running gatew
 | IPv4 and IPv6 forwarding turned on | Yes, if they were off before |
 | `accept_ra` from 1 to 2 on the internet interface, so that the server keeps its own IPv6 route | Yes, if it was changed |
 
+A gateway with only an IPv4 address in `interface.addresses` changes no IPv6 setting. Clients with Cloak then block IPv6, so it does not leak.
+
+systemd-networkd accepts router advertisements by default only while forwarding is off. If it manages your server and gets the IPv6 route that way, set `IPv6AcceptRA=yes` in its `.network` file before you turn on IPv6 in Relay.
+
 If another program, such as Docker, started to need forwarding after Relay did, restart that program after `down`.
 
 ## Remove

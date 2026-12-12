@@ -300,6 +300,16 @@ class Forwarding(RelayTest):
         self.assertEqual(seen_as("laptop", WEB4), PUBLIC4)
         self.assertIsNone(seen_as("isp", "fd77::2"), "unsolicited connections stay out")
 
+    def test_ipv4_only_leaves_ipv6_settings_alone(self):
+        self.change(', "fd77::1/64"]', "]")
+        code, data = relay("peer", "add", "laptop", "--public-key", self.public["laptop"])
+        self.assertEqual((code, data["addresses"]), (0, ["10.77.0.2/32"]))
+        self.assertIn('allowed_ips = ["0.0.0.0/0"]', data["client_config"])
+        self.assertEqual(relay("up")[0], 0)
+        wait_for(lambda: ping("laptop", WEB4), "the client to connect")
+        self.assertEqual(network_settings()["sysctls"], ["1", *self.before["sysctls"][1:]])
+        self.assertIsNone(seen_as("laptop", WEB6))
+
     def test_large_transfers_fit_the_tunnel(self):
         self.start()
         with Capture("gw", "tcp[tcpflags] & tcp-syn != 0 and dst port 80") as capture:
