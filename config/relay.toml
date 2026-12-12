@@ -1,0 +1,29 @@
+# Example Relay configuration with two clients.
+# `veilrelay check` validates this file. Forwarding arrives in Phase 2.
+
+schema_version = 1
+
+[interface]
+name = "veilrelay0"
+addresses = ["10.77.0.1/24", "fd77::1/64"]
+listen_port = 51820
+private_key_file = "/etc/veilrelay/private.key"
+
+[egress]
+nat_ipv4 = true
+nat_ipv6 = true
+peer_to_peer = false
+
+[limits]
+max_peers = 64
+
+# Example keys. Replace them with your clients' public keys.
+[[peer]]
+name = "laptop"
+public_key = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
+allowed_ips = ["10.77.0.2/32", "fd77::2/128"]
+
+[[peer]]
+name = "phone"
+public_key = "TrMvSoP4jYQlY6RIzBgbssQqY3vxI2Pi+y71lOWWXX0="
+allowed_ips = ["10.77.0.3/32", "fd77::3/128"]

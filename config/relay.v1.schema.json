@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Relay configuration (relay.toml), schema version 1",
+  "type": "object",
+  "properties": {
+    "egress": {
+      "$ref": "#/$defs/Egress",
+      "default": {
+        "interface": null,
+        "nat_ipv4": true,
+        "nat_ipv6": true,
+        "peer_to_peer": false
+      }
+    },
+    "interface": {
+      "$ref": "#/$defs/Interface"
+    },
+    "limits": {
+      "$ref": "#/$defs/Limits",
+      "default": {
+        "max_peers": 64
+      }
+    },
+    "peer": {
+      "description": "Clients that may connect. Every other client is ignored.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Peer"
+      }
+    },
+    "schema_version": {
+      "description": "Must be 1.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "interface"
+  ],
+  "$defs": {
+    "Egress": {
+      "type": "object",
+      "properties": {
+        "interface": {
+          "description": "Network interface for outgoing traffic. Uses the default route when unset.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "nat_ipv4": {
+          "description": "Translate client IPv4 addresses to the gateway's address.",
+          "type": "boolean",
+          "default": true
+        },
+        "nat_ipv6": {
+          "description": "Translate client IPv6 addresses. Not needed with routed IPv6 prefixes.",
+          "type": "boolean",
+          "default": true
+        },
+        "peer_to_peer": {
+          "description": "Let clients reach each other.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Interface": {
+      "type": "object",
+      "properties": {
+        "addresses": {
+          "description": "The gateway's address and network inside the tunnel, at most one for\nIPv4 and one for IPv6.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "listen_port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 51820,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "name": {
+          "description": "Name of the tunnel interface, at most 15 characters.",
+          "type": "string",
+          "default": "veilrelay0"
+        },
+        "private_key_file": {
+          "description": "File that holds the WireGuard private key. Keys never go in this file.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "addresses",
+        "private_key_file"
+      ]
+    },
+    "Limits": {
+      "type": "object",
+      "properties": {
+        "max_peers": {
+          "type": "integer",
+          "format": "uint",
+          "default": 64,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Peer": {
+      "type": "object",
+      "properties": {
+        "allowed_ips": {
+          "description": "Addresses this client may use inside the tunnel.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "public_key": {
+          "description": "WireGuard public key, in base64.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "public_key",
+        "allowed_ips"
+      ]
+    }
+  }
+}
