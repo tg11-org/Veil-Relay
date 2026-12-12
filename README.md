@@ -1,27 +1,28 @@
 # Relay
 
-Relay is the self-hosted gateway of [Veil](https://github.com/tg11-org/Veil). It will accept authenticated WireGuard clients and forward their traffic.
+Relay is the self-hosted gateway of [Veil](https://github.com/tg11-org/Veil). It accepts authenticated WireGuard clients and forwards their traffic to the internet.
 
-> **Status: 0.1.0. Relay does not forward traffic yet.** This version validates configuration and checks the system. It opens no ports and changes no network settings.
+> **Status: 0.2.0, early development.** It works on Linux and has automated network tests, but nobody has reviewed the code independently yet.
 
-| Command | State |
+| Command | What it does |
 | --- | --- |
-| `veilrelay check` | Validates the configuration, and rejects peers that share keys or addresses |
+| `veilrelay check` | Validates the configuration, and rejects clients that share keys or addresses |
 | `veilrelay doctor` | Checks for WireGuard, nftables and iproute2, without changing anything |
-| `veilrelay status`, `version` | Works |
-| `veilrelay up`, `down` | Phase 2. They fail with exit status 69 |
+| `veilrelay genkey` | Creates the private key, and prints the public key |
+| `veilrelay up`, `down` | Starts the gateway, or stops it and undoes its changes |
+| `veilrelay reload` | Applies a changed configuration. Unchanged clients stay connected |
+| `veilrelay status` | Shows the gateway and its clients |
+| `veilrelay peer add`, `peer remove` | Adds or removes a client |
 
-Add `--json` for machine-readable output.
+Add `--json` for machine-readable output. All commands except `check`, `doctor` and `genkey` need root.
 
-```
-cargo run -- --config config/relay.toml check
-```
+Clients can use [Cloak](https://github.com/tg11-org/Veil-Cloak) or any other WireGuard program.
 
 ## Documentation
 
+- [Deployment](docs/deployment.md): installation, firewalls, adding clients, and removal
 - [Example configuration](config/relay.toml) and its [schema](config/relay.v1.schema.json)
-- [Design for the gateway](docs/design.md)
-- [Veil roadmap](https://github.com/tg11-org/Veil/blob/main/docs/roadmap.md)
+- [Design, tests and known limits](docs/design.md)
 
 ## License
 

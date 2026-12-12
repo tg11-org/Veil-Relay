@@ -1,6 +1,7 @@
 //! The versioned `relay.toml` configuration and its validation.
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -20,6 +21,8 @@ pub struct Config {
     #[serde(default)]
     pub egress: Egress,
     #[serde(default)]
+    pub services: Services,
+    #[serde(default)]
     pub limits: Limits,
     /// Clients that may connect. Every other client is ignored.
     #[serde(default, rename = "peer")]
@@ -38,6 +41,11 @@ pub struct Interface {
     pub addresses: Vec<IpNet>,
     #[serde(default = "default_port")]
     pub listen_port: u16,
+    /// Public IP address and port of this gateway. `veilrelay peer add` writes
+    /// it into client configurations. A host name does not work there, because
+    /// a client has no DNS before it is connected.
+    #[schemars(with = "Option<String>")]
+    pub public_endpoint: Option<SocketAddr>,
     /// File that holds the WireGuard private key. Keys never go in this file.
     pub private_key_file: PathBuf,
 }
@@ -61,6 +69,28 @@ pub struct Egress {
     pub nat_ipv6: bool,
     /// Let clients reach each other.
     pub peer_to_peer: bool,
+    /// Let clients reach private networks behind the gateway, such as a home
+    /// network. Cloud metadata services use such addresses too.
+    pub allow_private_destinations: bool,
+}
+
+/// Ports on the gateway itself that clients may reach through the tunnel.
+/// Everything else on the gateway is closed to them.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Services {
+    pub tcp: Vec<u16>,
+    pub udp: Vec<u16>,
+}
+
+impl Default for Services {
+    /// DNS, for Umbra.
+    fn default() -> Self {
+        Self {
+            tcp: vec![53],
+            udp: vec![53],
+        }
+    }
 }
 
 impl Default for Egress {
@@ -70,6 +100,7 @@ impl Default for Egress {
             nat_ipv4: true,
             nat_ipv6: true,
             peer_to_peer: false,
+            allow_private_destinations: false,
         }
     }
 }
@@ -133,6 +164,16 @@ impl Config {
             );
         }
         ensure!(interface.listen_port != 0, "interface.listen_port is 0");
+        if let Some(endpoint) = interface.public_endpoint {
+            ensure!(
+                endpoint.port() != 0 && !endpoint.ip().is_unspecified(),
+                "interface.public_endpoint needs the gateway's public address and port"
+            );
+        }
+        ensure!(
+            !self.services.tcp.contains(&0) && !self.services.udp.contains(&0),
+            "services contains port 0"
+        );
         ensure!(
             interface.private_key_file.is_absolute(),
             "interface.private_key_file must be an absolute path"
@@ -161,8 +202,7 @@ impl Config {
             let name = peer.name.as_str();
             ensure!(!name.is_empty(), "a peer has an empty name");
             ensure!(names.insert(name), "peer name {name:?} is used twice");
-            check_public_key(&peer.public_key)
-                .with_context(|| format!("peer {name:?} public_key"))?;
+            check_key(&peer.public_key).with_context(|| format!("peer {name:?} public_key"))?;
             ensure!(
                 keys.insert(&peer.public_key),
                 "peer {name:?} has the same public key as another peer"
@@ -201,7 +241,7 @@ impl Config {
 }
 
 /// Linux limits interface names to 15 bytes.
-fn check_interface_name(name: &str) -> Result<()> {
+pub fn check_interface_name(name: &str) -> Result<()> {
     ensure!(
         (1..=15).contains(&name.len())
             && name
@@ -213,7 +253,7 @@ fn check_interface_name(name: &str) -> Result<()> {
 }
 
 /// Checks that the text is the canonical base64 form of 32 bytes.
-fn check_public_key(key: &str) -> Result<()> {
+pub fn check_key(key: &str) -> Result<()> {
     let body = key.strip_suffix('=').unwrap_or_default();
     ensure!(
         body.len() == 43
