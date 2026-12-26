@@ -68,13 +68,17 @@ sudo veilrelay peer group phone home
 
 Two other firewalls can still block this:
 
-- **On the gateway.** ufw and Docker drop forwarded packets by default. With ufw, allow them between clients:
+- **On the gateway.** ufw and Docker drop forwarded packets by default. Relay marks the packets between clients of the same group, so ufw can let only those through. Add these lines to `/etc/ufw/before.rules`, directly below `# End required lines`:
 
   ```
-  sudo ufw route allow in on veilrelay0 out on veilrelay0
+  # Veil: only what Relay approved may pass between clients
+  -A ufw-before-forward -i veilrelay0 -o veilrelay0 -m mark --mark 0x1000/0x1000 -j ACCEPT
+  -A ufw-before-forward -i veilrelay0 -o veilrelay0 -j DROP
   ```
 
-  Relay's own rules still keep the groups apart. This rule alone does not, so check `veilrelay status` after you restart `nftables.service`. See [known limits](design.md#known-limits).
+  For IPv6, add the same lines to `/etc/ufw/before6.rules`, with `ufw6-before-forward`. Then run `sudo ufw reload`.
+
+  You do this once. Later changes to groups need nothing in ufw. If Relay's own rules are ever missing, nothing is marked, and ufw keeps all clients apart.
 - **On the device.** Windows, for example, blocks incoming connections unless a rule allows the program.
 
 ## What changes on the server
@@ -99,6 +103,7 @@ sudo systemctl disable --now veilrelay
 sudo ufw delete allow 51820/udp
 sudo ufw delete allow in on veilrelay0 to any port 53
 sudo ufw route delete allow in on veilrelay0 out on eth0
-sudo ufw route delete allow in on veilrelay0 out on veilrelay0
 sudo rm -r /etc/veilrelay /usr/bin/veilrelay /etc/systemd/system/veilrelay.service
 ```
+
+If you added the lines for groups to `/etc/ufw/before.rules`, remove them and run `sudo ufw reload`.

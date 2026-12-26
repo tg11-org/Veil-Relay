@@ -438,6 +438,34 @@ class Access(RelayTest):
         received = int(re.search(r"(\d+) received", pings.communicate(timeout=30)[0]).group(1))
         self.assertTrue(5 <= received <= 30, received)
 
+    def test_another_firewall_keeps_clients_apart_without_our_rules(self):
+        """The two rules that docs/deployment.md gives for ufw."""
+        for command in ("iptables", "ip6tables"):
+            def rule(*arguments, command=command):
+                sh(*ns("gateway"), command, *arguments)
+            between = ("-i", "veilrelay0", "-o", "veilrelay0")
+            rule("-A", "FORWARD", *between, "-m", "mark", "--mark", "0x1000/0x1000", "-j", "ACCEPT")
+            rule("-A", "FORWARD", *between, "-j", "DROP")
+        self.addCleanup(sh, *ns("gateway"), "nft", "delete table ip filter; delete table ip6 filter")
+
+        self.add("laptop", "--group", "home")
+        self.add("phone", "--group", "home")
+        self.add("stranger")
+        self.assertEqual(relay("up")[0], 0)
+        for name in CLIENTS:
+            wait_for(lambda: ping(name, WEB4), f"{name} to connect")
+        pair = {("laptop", "phone"), ("phone", "laptop")}
+        self.assertEqual(self.reach(), pair)
+        # New groups need no change in the other firewall.
+        relay("group", "rename", "home", "family")
+        relay("peer", "group", "stranger", "family")
+        self.assertEqual(len(self.reach()), 6)
+
+        sh(*ns("gateway"), "nft", "delete", "table", "inet", "veilrelay")
+        self.assertEqual(self.reach(), set())
+        self.assertEqual(relay("reload")[0], 0)
+        self.assertEqual(len(self.reach()), 6)
+
     def test_whole_groups_change_at_once(self):
         self.add("laptop", "--group", "home")
         self.add("phone", "--group", "home")
