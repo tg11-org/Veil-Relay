@@ -62,6 +62,9 @@ enum Command {
     /// Add or remove clients
     #[command(subcommand)]
     Peer(PeerCommand),
+    /// Rename or remove a whole group. "peer group" moves single clients
+    #[command(subcommand)]
+    Group(GroupCommand),
     /// Create the private key file and print the public key
     Genkey,
     /// Show version information
@@ -90,6 +93,14 @@ enum PeerCommand {
         none: bool,
     },
     /// Remove a client. Its access ends immediately
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum GroupCommand {
+    /// Rename a group. Its clients stay connected to each other
+    Rename { old: String, new: String },
+    /// Remove a group. Its clients stay on the gateway, but can no longer reach each other
     Remove { name: String },
 }
 
@@ -169,7 +180,8 @@ fn execute(cli: &Cli) -> Result<Report> {
             }
         }
         Command::Status => status(cli)?,
-        Command::Peer(ref command) => peer(cli, command)?,
+        Command::Peer(ref command) => edit(cli, |text| change_peers(text, command))?,
+        Command::Group(ref command) => edit(cli, |text| change_groups(text, command))?,
         Command::Genkey => {
             let file = Config::load(&cli.config)?.interface.private_key_file;
             let public = sys::generate_key(&file)?;
@@ -225,13 +237,13 @@ fn status(cli: &Cli) -> Result<Report> {
     })
 }
 
-fn peer(cli: &Cli, command: &PeerCommand) -> Result<Report> {
+/// Changes the configuration file, and applies it if the gateway runs.
+fn edit(cli: &Cli, change: impl Fn(&str) -> Result<(String, Report)>) -> Result<Report> {
     gateway::require_root()?;
     let path = cli.config.display();
     let text =
         std::fs::read_to_string(&cli.config).with_context(|| format!("cannot read {path}"))?;
-    let (text, mut report) =
-        change_peers(&text, command).with_context(|| format!("{path} was not changed"))?;
+    let (text, mut report) = change(&text).with_context(|| format!("{path} was not changed"))?;
     peers::replace_file(&cli.config, &text)?;
     let running = gateway::is_running()?;
     if running {
@@ -241,6 +253,23 @@ fn peer(cli: &Cli, command: &PeerCommand) -> Result<Report> {
     }
     report.data["applied"] = json!(running);
     Ok(report)
+}
+
+fn change_groups(text: &str, command: &GroupCommand) -> Result<(String, Report)> {
+    let (old, new) = match command {
+        GroupCommand::Rename { old, new } => (old, Some(new.as_str())),
+        GroupCommand::Remove { name } => (name, None),
+    };
+    let (text, members) = peers::change_group(text, old, new)?;
+    let report = Report {
+        exit: 0,
+        text: match new {
+            Some(new) => format!("renamed {old} to {new} ({} clients)", members.len()),
+            None => format!("removed {old} ({} clients)", members.len()),
+        },
+        data: json!({ "group": new, "previous": old, "peers": members }),
+    };
+    Ok((text, report))
 }
 
 fn change_peers(text: &str, command: &PeerCommand) -> Result<(String, Report)> {

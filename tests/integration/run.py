@@ -438,6 +438,27 @@ class Access(RelayTest):
         received = int(re.search(r"(\d+) received", pings.communicate(timeout=30)[0]).group(1))
         self.assertTrue(5 <= received <= 30, received)
 
+    def test_whole_groups_change_at_once(self):
+        self.add("laptop", "--group", "home")
+        self.add("phone", "--group", "home")
+        self.add("stranger", "--group", "work")
+        self.assertEqual(relay("up")[0], 0)
+        for name in CLIENTS:
+            wait_for(lambda: ping(name, WEB4), f"{name} to connect")
+        pair = {("laptop", "phone"), ("phone", "laptop")}
+        self.assertEqual(self.reach(), pair)
+        pings = subprocess.Popen([*ns("laptop"), "ping", "-i", "0.05", "-c", "40", "10.77.0.3"],
+                                 stdout=subprocess.PIPE, text=True)
+        code, data = relay("group", "rename", "home", "family")
+        self.assertEqual((code, data["applied"], data["peers"]), (0, True, ["laptop", "phone"]))
+        self.assertIn(" 0% packet loss", pings.communicate(timeout=30)[0])
+        self.assertEqual(self.reach(), pair)
+        self.assertEqual(relay("group", "rename", "family", "work")[0], 1, "groups never merge")
+        self.assertEqual(self.reach(), pair)
+        self.assertEqual(relay("group", "remove", "family")[0], 0)
+        self.assertEqual(self.reach(), set())
+        self.assertEqual(seen_as("laptop", WEB4), PUBLIC4, "the clients stay on the gateway")
+
     def test_a_removed_client_leaves_nothing_to_its_successor(self):
         self.add("laptop", "--group", "home")
         self.add("phone", "--group", "home")
