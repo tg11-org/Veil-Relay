@@ -76,6 +76,18 @@ enum PeerCommand {
         /// Printed by "veil-cloak genkey" on the client
         #[arg(long)]
         public_key: String,
+        /// Let the client and the others in this group reach each other
+        #[arg(long)]
+        group: Option<String>,
+    },
+    /// Move a client to a group, whose clients can reach each other
+    Group {
+        name: String,
+        #[arg(required_unless_present = "none", conflicts_with = "none")]
+        group: Option<String>,
+        /// Take the client out of its group, so that it can reach no other client
+        #[arg(long)]
+        none: bool,
     },
     /// Remove a client. Its access ends immediately
     Remove { name: String },
@@ -197,9 +209,13 @@ fn status(cli: &Cli) -> Result<Report> {
             Some(seconds) => format!("last seen {} minutes ago", seconds / 60),
             None => "not seen since the gateway started".to_owned(),
         };
+        let group = peer.group.as_ref();
         text.push_str(&format!(
-            "\n{}: {seen}, {} bytes received, {} bytes sent",
-            peer.name, peer.received_bytes, peer.sent_bytes
+            "\n{}{}: {seen}, {} bytes received, {} bytes sent",
+            peer.name,
+            group.map_or(String::new(), |group| format!(" (group {group})")),
+            peer.received_bytes,
+            peer.sent_bytes
         ));
     }
     Ok(Report {
@@ -229,19 +245,34 @@ fn peer(cli: &Cli, command: &PeerCommand) -> Result<Report> {
 
 fn change_peers(text: &str, command: &PeerCommand) -> Result<(String, Report)> {
     Ok(match command {
-        PeerCommand::Add { name, public_key } => {
-            let (text, addresses) = peers::add(text, name, public_key)?;
+        PeerCommand::Add {
+            name,
+            public_key,
+            group,
+        } => {
+            let (text, addresses) = peers::add(text, name, public_key, group.as_deref())?;
             let config = Config::parse(&text)?;
             let key = sys::read_private_key(&config.interface.private_key_file)?;
             let gateway_key = sys::run_with_input("wg", &["pubkey"], &key)?;
             let client = peers::client_config(&config, gateway_key.trim(), &addresses)?;
-            let data = json!({ "name": name, "addresses": addresses, "client_config": client });
+            let data = json!({ "name": name, "addresses": addresses, "group": group, "client_config": client });
             let report = Report {
                 exit: 0,
                 text: client,
                 data,
             };
             (text, report)
+        }
+        PeerCommand::Group { name, group, .. } => {
+            let report = Report {
+                exit: 0,
+                text: match group {
+                    Some(group) => format!("{name} is in group {group}"),
+                    None => format!("{name} is in no group"),
+                },
+                data: json!({ "name": name, "group": group }),
+            };
+            (peers::set_group(text, name, group.as_deref())?, report)
         }
         PeerCommand::Remove { name } => {
             let report = Report {

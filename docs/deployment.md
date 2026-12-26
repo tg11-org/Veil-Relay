@@ -55,6 +55,28 @@ sudo veilrelay peer add laptop --public-key KEY
 
 This prints the client's `cloak.toml`, which contains no secret. A running gateway accepts the client immediately. `sudo veilrelay peer remove laptop` ends its access immediately.
 
+## Let devices reach each other
+
+Clients cannot reach each other, unless they are in the same group. To put one person's devices in a group:
+
+```
+sudo veilrelay peer group laptop home
+sudo veilrelay peer group phone home
+```
+
+`sudo veilrelay peer add NAME --public-key KEY --group home` does the same for a new client, and `sudo veilrelay peer group phone --none` takes a client out again. Running clients stay connected. The devices then reach each other at their tunnel addresses, such as `10.77.0.2`.
+
+Two other firewalls can still block this:
+
+- **On the gateway.** ufw and Docker drop forwarded packets by default. With ufw, allow them between clients:
+
+  ```
+  sudo ufw route allow in on veilrelay0 out on veilrelay0
+  ```
+
+  Relay's own rules still keep the groups apart. This rule alone does not, so check `veilrelay status` after you restart `nftables.service`. See [known limits](design.md#known-limits).
+- **On the device.** Windows, for example, blocks incoming connections unless a rule allows the program.
+
 ## What changes on the server
 
 | Change | Undone by `down` |
@@ -77,5 +99,6 @@ sudo systemctl disable --now veilrelay
 sudo ufw delete allow 51820/udp
 sudo ufw delete allow in on veilrelay0 to any port 53
 sudo ufw route delete allow in on veilrelay0 out on eth0
+sudo ufw route delete allow in on veilrelay0 out on veilrelay0
 sudo rm -r /etc/veilrelay /usr/bin/veilrelay /etc/systemd/system/veilrelay.service
 ```

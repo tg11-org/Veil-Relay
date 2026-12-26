@@ -81,7 +81,7 @@
           "default": true
         },
         "peer_to_peer": {
-          "description": "Let clients reach each other.",
+          "description": "Let all clients reach each other. To allow it only between some clients,\ngive those a `group` instead.",
           "type": "boolean",
           "default": false
         }
@@ -149,6 +149,14 @@
           "items": {
             "type": "string"
           }
+        },
+        "group": {
+          "description": "Clients in the same group can reach each other. A client without a\ngroup can reach no other client.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "name": {
           "type": "string"

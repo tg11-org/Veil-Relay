@@ -15,6 +15,7 @@ private_key_file = "/etc/veilrelay/private.key"
 # interface = "eth0"   # The interface of the default route when unset
 nat_ipv4 = true
 nat_ipv6 = true
+# true lets all clients reach each other. To allow only some, use groups.
 peer_to_peer = false
 allow_private_destinations = false
 
@@ -31,6 +32,7 @@ max_peers = 64
 name = "laptop"
 public_key = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
 allowed_ips = ["10.77.0.2/32", "fd77::2/128"]
+# group = "home"   # Clients in the same group can reach each other
 
 [[peer]]
 name = "phone"

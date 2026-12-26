@@ -15,7 +15,12 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 use crate::config::Config;
 
 /// Returns the changed text of `relay.toml`, and the new client's addresses.
-pub fn add(text: &str, name: &str, public_key: &str) -> Result<(String, Vec<IpNet>)> {
+pub fn add(
+    text: &str,
+    name: &str,
+    public_key: &str,
+    group: Option<&str>,
+) -> Result<(String, Vec<IpNet>)> {
     let config = Config::parse(text)?;
     let addresses = config
         .interface
@@ -30,6 +35,9 @@ pub fn add(text: &str, name: &str, public_key: &str) -> Result<(String, Vec<IpNe
     peer["public_key"] = value(public_key);
     let allowed: Array = addresses.iter().map(ToString::to_string).collect();
     peer["allowed_ips"] = value(allowed);
+    if let Some(group) = group {
+        peer["group"] = value(group);
+    }
     document
         .entry("peer")
         .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
@@ -37,7 +45,7 @@ pub fn add(text: &str, name: &str, public_key: &str) -> Result<(String, Vec<IpNe
         .context("\"peer\" must be written as [[peer]] sections")?
         .push(peer);
     let changed = document.to_string();
-    // Checks the name, the key and the peer limit.
+    // Checks the name, the key, the group and the peer limit.
     Config::parse(&changed)?;
     Ok((changed, addresses))
 }
@@ -59,6 +67,30 @@ pub fn remove(text: &str, name: &str) -> Result<String> {
         left.peers.len() + 1 == config.peers.len(),
         "cannot remove {name:?}; edit the file instead"
     );
+    Ok(changed)
+}
+
+/// Moves a client to a group, or out of its group with `None`.
+pub fn set_group(text: &str, name: &str, group: Option<&str>) -> Result<String> {
+    Config::parse(text)?;
+    let mut document: DocumentMut = text.parse()?;
+    let peer = document
+        .get_mut("peer")
+        .and_then(Item::as_array_of_tables_mut)
+        .and_then(|peers| {
+            peers
+                .iter_mut()
+                .find(|peer| peer.get("name").and_then(Item::as_str) == Some(name))
+        })
+        .with_context(|| format!("there is no [[peer]] section named {name:?}"))?;
+    match group {
+        Some(group) => peer["group"] = value(group),
+        None => {
+            peer.remove("group");
+        }
+    }
+    let changed = document.to_string();
+    Config::parse(&changed)?;
     Ok(changed)
 }
 
@@ -164,13 +196,13 @@ mod tests {
     const KEY: &str = "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=";
 
     fn addresses(text: &str) -> Vec<String> {
-        let (_, addresses) = add(text, "tablet", KEY).unwrap();
+        let (_, addresses) = add(text, "tablet", KEY, None).unwrap();
         addresses.iter().map(ToString::to_string).collect()
     }
 
     #[test]
     fn adds_and_removes_a_peer_and_keeps_the_rest() {
-        let (added, _) = add(EXAMPLE, "tablet", KEY).unwrap();
+        let (added, _) = add(EXAMPLE, "tablet", KEY, None).unwrap();
         assert!(added.starts_with(EXAMPLE.trim_end()));
         assert_eq!(addresses(EXAMPLE), ["10.77.0.4/32", "fd77::4/128"]);
         assert_eq!(remove(&added, "tablet").unwrap(), EXAMPLE);
@@ -178,6 +210,29 @@ mod tests {
         let one = remove(EXAMPLE, "laptop").unwrap();
         assert!(one.contains("\"phone\"") && !one.contains("\"laptop\""));
         assert_eq!(addresses(&one), ["10.77.0.2/32", "fd77::2/128"]);
+    }
+
+    #[test]
+    fn changes_only_the_group() {
+        let (added, _) = add(EXAMPLE, "tablet", KEY, Some("home")).unwrap();
+        let group = |text: &str, name: &str| {
+            let config = Config::parse(text).unwrap();
+            let peer = config.peers.into_iter().find(|peer| peer.name == name);
+            peer.unwrap().group
+        };
+        assert_eq!(group(&added, "tablet").as_deref(), Some("home"));
+        assert_eq!(group(&added, "laptop"), None);
+        let moved = set_group(&added, "tablet", Some("work")).unwrap();
+        assert_eq!(
+            moved,
+            added.replace("\ngroup = \"home\"", "\ngroup = \"work\"")
+        );
+        let (without, _) = add(EXAMPLE, "tablet", KEY, None).unwrap();
+        assert_eq!(set_group(&moved, "tablet", None).unwrap(), without);
+        assert_eq!(set_group(&without, "tablet", None).unwrap(), without);
+        assert!(set_group(EXAMPLE, "tablet", Some("home")).is_err());
+        assert!(set_group(EXAMPLE, "laptop", Some("Home")).is_err());
+        assert!(add(EXAMPLE, "tablet", KEY, Some("")).is_err());
     }
 
     #[test]
@@ -196,16 +251,16 @@ mod tests {
         assert_eq!(addresses(&block)[1], "fd77::8/128");
         let full = EXAMPLE.replace("10.77.0.1/24", "10.77.0.1/30");
         let full = full.replace("10.77.0.3/32", "10.77.0.0/32");
-        let error = add(&full, "tablet", KEY).unwrap_err();
+        let error = add(&full, "tablet", KEY, None).unwrap_err();
         assert!(format!("{error:#}").contains("no address is left"));
     }
 
     #[test]
     fn rejects_bad_input() {
-        assert!(add(EXAMPLE, "laptop", KEY).is_err());
-        assert!(add(EXAMPLE, "tablet", "abc").is_err());
+        assert!(add(EXAMPLE, "laptop", KEY, None).is_err());
+        assert!(add(EXAMPLE, "tablet", "abc", None).is_err());
         let config = Config::parse(EXAMPLE).unwrap();
-        assert!(add(EXAMPLE, "tablet", &config.peers[0].public_key).is_err());
+        assert!(add(EXAMPLE, "tablet", &config.peers[0].public_key, None).is_err());
     }
 
     #[test]

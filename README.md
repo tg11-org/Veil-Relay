@@ -13,6 +13,7 @@ Relay is the self-hosted gateway of [Veil](https://github.com/tg11-org/Veil). It
 | `veilrelay reload` | Applies a changed configuration. Unchanged clients stay connected |
 | `veilrelay status` | Shows the gateway and its clients |
 | `veilrelay peer add`, `peer remove` | Adds or removes a client |
+| `veilrelay peer group` | Puts clients in a group, so that they can reach each other |
 
 Add `--json` for machine-readable output. All commands except `check`, `doctor` and `genkey` need root.
 
