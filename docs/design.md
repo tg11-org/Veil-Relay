@@ -21,6 +21,8 @@ Relay offers no open proxy. The optional HTTP CONNECT and SOCKS5 services of Pha
 
 A client is in one group or in none. WireGuard ties each address to a key, so a client cannot claim the address of a group member. A client that leaves its group, or is removed, loses its open connections to the group too.
 
+A client can have a `hostname`. Relay writes the hostnames and addresses of each group to `names.file`, for the DNS service on the server, and does so only when they change. Clients without a group are left out. If the file cannot be written, that is a warning, because the gateway works without it.
+
 Nothing on the internet can open a connection to a client. The gateway's tunnel address answers only inside the tunnel.
 
 NAT is on by default for both address families. A gateway with a routed IPv6 prefix can turn it off.

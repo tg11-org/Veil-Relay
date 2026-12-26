@@ -81,6 +81,23 @@ Two other firewalls can still block this:
   You do this once. Later changes to groups need nothing in ufw. If Relay's own rules are ever missing, nothing is marked, and ufw keeps all clients apart.
 - **On the device.** Windows, for example, blocks incoming connections unless a rule allows the program.
 
+## Reach devices by name
+
+With [Umbra](https://github.com/tg11-org/Veil-Umbra/blob/main/docs/deployment.md#device-names) on the same server, devices of a group can find each other by name, such as `phone.veil`. Set up Umbra's side first, then add this to `relay.toml`, above the clients, and run `sudo veilrelay reload`:
+
+```
+[names]
+file = "/run/veil-names/devices.json"
+```
+
+Then name the devices:
+
+```
+sudo veilrelay peer hostname phone phone
+```
+
+The first `phone` is the client, and the second is its name in DNS. `--none` removes the name. A name works after a few seconds, and only for devices in the same group. Two groups can use the same name.
+
 ## What changes on the server
 
 | Change | Undone by `down` |

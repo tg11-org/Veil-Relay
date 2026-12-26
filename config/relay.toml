@@ -27,12 +27,17 @@ udp = [53]
 [limits]
 max_peers = 64
 
+[names]
+# For Umbra, so that clients in a group find each other by hostname.
+# file = "/run/veil-names/devices.json"
+
 # Example keys. Replace them with your clients' public keys.
 [[peer]]
 name = "laptop"
 public_key = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
 allowed_ips = ["10.77.0.2/32", "fd77::2/128"]
 # group = "home"   # Clients in the same group can reach each other
+# hostname = "my-laptop"   # Others in the group find it as my-laptop.veil
 
 [[peer]]
 name = "phone"

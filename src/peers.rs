@@ -72,6 +72,15 @@ pub fn remove(text: &str, name: &str) -> Result<String> {
 
 /// Moves a client to a group, or out of its group with `None`.
 pub fn set_group(text: &str, name: &str, group: Option<&str>) -> Result<String> {
+    set(text, name, "group", group)
+}
+
+/// Changes the name under which its group finds a client, or removes it.
+pub fn set_hostname(text: &str, name: &str, hostname: Option<&str>) -> Result<String> {
+    set(text, name, "hostname", hostname)
+}
+
+fn set(text: &str, name: &str, key: &str, new: Option<&str>) -> Result<String> {
     Config::parse(text)?;
     let mut document: DocumentMut = text.parse()?;
     let peer = document
@@ -83,10 +92,10 @@ pub fn set_group(text: &str, name: &str, group: Option<&str>) -> Result<String> 
                 .find(|peer| peer.get("name").and_then(Item::as_str) == Some(name))
         })
         .with_context(|| format!("there is no [[peer]] section named {name:?}"))?;
-    match group {
-        Some(group) => peer["group"] = value(group),
+    match new {
+        Some(new) => peer[key] = value(new),
         None => {
-            peer.remove("group");
+            peer.remove(key);
         }
     }
     let changed = document.to_string();
@@ -258,6 +267,23 @@ mod tests {
         assert!(set_group(EXAMPLE, "tablet", Some("home")).is_err());
         assert!(set_group(EXAMPLE, "laptop", Some("Home")).is_err());
         assert!(add(EXAMPLE, "tablet", KEY, Some("")).is_err());
+    }
+
+    #[test]
+    fn changes_only_the_hostname() {
+        let named = set_hostname(EXAMPLE, "laptop", Some("pc")).unwrap();
+        let peers = Config::parse(&named).unwrap().peers;
+        assert_eq!(peers[0].hostname.as_deref(), Some("pc"));
+        assert_eq!(peers[1].hostname, None);
+        assert_eq!(set_hostname(&named, "laptop", None).unwrap(), EXAMPLE);
+        assert!(set_hostname(EXAMPLE, "laptop", Some("a.b")).is_err());
+        assert!(set_hostname(EXAMPLE, "tablet", Some("pc")).is_err());
+
+        // Joining a group in which the name is taken fails.
+        let text = set_hostname(&named, "phone", Some("pc")).unwrap();
+        let text = set_group(&text, "laptop", Some("home")).unwrap();
+        assert!(set_group(&text, "phone", Some("home")).is_err());
+        assert!(set_group(&text, "phone", Some("work")).is_ok());
     }
 
     #[test]
