@@ -24,6 +24,8 @@ pub struct Config {
     pub services: Services,
     #[serde(default)]
     pub limits: Limits,
+    #[serde(default)]
+    pub names: Names,
     /// Clients that may connect. Every other client is ignored.
     #[serde(default, rename = "peer")]
     pub peers: Vec<Peer>,
@@ -118,6 +120,14 @@ impl Default for Limits {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Names {
+    /// Where to write the clients' host names for Umbra (`device_names.file` in
+    /// umbra.toml). The directory has to exist. Not written when unset.
+    pub file: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Peer {
@@ -131,6 +141,10 @@ pub struct Peer {
     /// group can reach no other client.
     #[serde(default)]
     pub group: Option<String>,
+    /// Short name under which the clients of the same group find this one in
+    /// DNS. "phone" becomes phone.veil. Two groups can use the same name.
+    #[serde(default)]
+    pub hostname: Option<String>,
 }
 
 impl Config {
@@ -194,6 +208,10 @@ impl Config {
             interface.private_key_file.is_absolute(),
             "interface.private_key_file must be an absolute path"
         );
+        ensure!(
+            self.names.file.as_ref().is_none_or(|f| f.is_absolute()),
+            "names.file must be an absolute path"
+        );
         let v4 = interface.addresses.iter().filter(|a| a.addr().is_ipv4());
         let v4 = v4.count();
         ensure!(
@@ -213,6 +231,7 @@ impl Config {
     fn validate_peers(&self) -> Result<()> {
         let mut names = BTreeSet::new();
         let mut keys = BTreeSet::new();
+        let mut hostnames = BTreeSet::new();
         let mut assigned: Vec<(&IpNet, &str)> = Vec::new();
         for peer in &self.peers {
             let name = peer.name.as_str();
@@ -225,6 +244,15 @@ impl Config {
             );
             if let Some(group) = &peer.group {
                 check_group(group).with_context(|| format!("peer {name:?} group"))?;
+            }
+            if let Some(hostname) = &peer.hostname {
+                check_hostname(hostname).with_context(|| format!("peer {name:?} hostname"))?;
+                if let Some(group) = &peer.group {
+                    ensure!(
+                        hostnames.insert((group, hostname)),
+                        "another client in group {group:?} already has the hostname {hostname:?}"
+                    );
+                }
             }
             ensure!(
                 !peer.allowed_ips.is_empty(),
@@ -281,6 +309,21 @@ pub fn check_group(name: &str) -> Result<()> {
             && !name.starts_with('-'),
         "group name {name:?} must be 1 to 32 lowercase letters, digits or '-', \
          and cannot start with '-'"
+    );
+    Ok(())
+}
+
+/// One part of a DNS name, and lowercase only, like group names.
+pub fn check_hostname(name: &str) -> Result<()> {
+    ensure!(
+        (1..=32).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !name.starts_with('-')
+            && !name.ends_with('-'),
+        "hostname {name:?} must be 1 to 32 lowercase letters, digits or '-', \
+         and cannot start or end with '-'"
     );
     Ok(())
 }
@@ -362,6 +405,25 @@ mod tests {
             );
             assert!(error.contains("group name"), "{error}");
         }
+    }
+
+    #[test]
+    fn hostnames_are_unique_in_a_group() {
+        let with = |name: &str, group: &str, hostname: &str| {
+            format!("name = \"{name}\"\ngroup = \"{group}\"\nhostname = \"{hostname}\"")
+        };
+        let laptop = EXAMPLE.replace("name = \"laptop\"", &with("laptop", "home", "pc"));
+        let both = |group: &str, hostname: &str| {
+            Config::parse(&laptop.replace("name = \"phone\"", &with("phone", group, hostname)))
+        };
+        both("home", "phone").unwrap();
+        both("work", "pc").unwrap();
+        let error = format!("{:#}", both("home", "pc").unwrap_err());
+        assert!(error.contains("already has the hostname"), "{error}");
+        for bad in ["", "Phone", "-a", "a-", "a.b", "a_b", &"a".repeat(33)] {
+            assert!(both("home", bad).is_err(), "{bad:?}");
+        }
+        assert!(error_after("# file = \"/run", "file = \"run").contains("absolute"));
     }
 
     #[test]

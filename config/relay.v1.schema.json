@@ -22,6 +22,12 @@
         "max_peers": 64
       }
     },
+    "names": {
+      "$ref": "#/$defs/Names",
+      "default": {
+        "file": null
+      }
+    },
     "peer": {
       "description": "Clients that may connect. Every other client is ignored.",
       "type": "array",
@@ -140,6 +146,20 @@
       },
       "additionalProperties": false
     },
+    "Names": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "Where to write the clients' host names for Umbra (`device_names.file` in\numbra.toml). The directory has to exist. Not written when unset.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
     "Peer": {
       "type": "object",
       "properties": {
@@ -152,6 +172,14 @@
         },
         "group": {
           "description": "Clients in the same group can reach each other. A client without a\ngroup can reach no other client.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "hostname": {
+          "description": "Short name under which the clients of the same group find this one in\nDNS. \"phone\" becomes phone.veil. Two groups can use the same name.",
           "type": [
             "string",
             "null"

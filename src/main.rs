@@ -10,6 +10,7 @@ mod config;
 mod firewall;
 mod gateway;
 mod host;
+mod names;
 mod peers;
 mod sys;
 
@@ -89,6 +90,16 @@ enum PeerCommand {
         #[arg(required_unless_present = "none", conflicts_with = "none")]
         group: Option<String>,
         /// Take the client out of its group, so that it can reach no other client
+        #[arg(long)]
+        none: bool,
+    },
+    /// Name a client in DNS, for the other clients of its group
+    Hostname {
+        name: String,
+        /// Without the zone, for example "phone" for phone.veil
+        #[arg(required_unless_present = "none", conflicts_with = "none")]
+        hostname: Option<String>,
+        /// Remove the client's name
         #[arg(long)]
         none: bool,
     },
@@ -203,10 +214,20 @@ fn execute(cli: &Cli) -> Result<Report> {
 }
 
 fn running(what: &str, config: &Config) -> Report {
-    Report {
+    let mut report = Report {
         exit: 0,
         text: format!("{what} with {} peers", config.peers.len()),
         data: json!({ "state": "running", "peers": config.peers.len() }),
+    };
+    publish_names(config, &mut report);
+    report
+}
+
+/// A failure is only a warning, because the gateway works without names.
+fn publish_names(config: &Config, report: &mut Report) {
+    if let Some(warning) = names::publish(config) {
+        eprintln!("veilrelay: warning: {warning}");
+        report.data["warning"] = json!(warning);
     }
 }
 
@@ -222,9 +243,11 @@ fn status(cli: &Cli) -> Result<Report> {
             None => "not seen since the gateway started".to_owned(),
         };
         let group = peer.group.as_ref();
+        let hostname = peer.hostname.as_ref();
         text.push_str(&format!(
-            "\n{}{}: {seen}, {} bytes received, {} bytes sent",
+            "\n{}{}{}: {seen}, {} bytes received, {} bytes sent",
             peer.name,
+            hostname.map_or(String::new(), |hostname| format!(" (hostname {hostname})")),
             group.map_or(String::new(), |group| format!(" (group {group})")),
             peer.received_bytes,
             peer.sent_bytes
@@ -247,9 +270,11 @@ fn edit(cli: &Cli, change: impl Fn(&str) -> Result<(String, Report)>) -> Result<
     peers::replace_file(&cli.config, &text)?;
     let running = gateway::is_running()?;
     if running {
-        gateway::reload(&Config::parse(&text)?).with_context(|| {
+        let config = Config::parse(&text)?;
+        gateway::reload(&config).with_context(|| {
             format!("{path} was changed, but the running gateway was NOT updated")
         })?;
+        publish_names(&config, &mut report);
     }
     report.data["applied"] = json!(running);
     Ok(report)
@@ -302,6 +327,20 @@ fn change_peers(text: &str, command: &PeerCommand) -> Result<(String, Report)> {
                 data: json!({ "name": name, "group": group }),
             };
             (peers::set_group(text, name, group.as_deref())?, report)
+        }
+        PeerCommand::Hostname { name, hostname, .. } => {
+            let report = Report {
+                exit: 0,
+                text: match hostname {
+                    Some(hostname) => format!("{name} has the hostname {hostname}"),
+                    None => format!("{name} has no hostname"),
+                },
+                data: json!({ "name": name, "hostname": hostname }),
+            };
+            (
+                peers::set_hostname(text, name, hostname.as_deref())?,
+                report,
+            )
         }
         PeerCommand::Remove { name } => {
             let report = Report {

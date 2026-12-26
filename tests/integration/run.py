@@ -383,6 +383,50 @@ class Access(RelayTest):
         self.assertEqual(len(found), 2 * len(both), f"IPv4 and IPv6 differ: {found}")
         return both
 
+    def test_names_are_written_for_the_dns_service(self):
+        folder = WORK / "names"
+        folder.mkdir(exist_ok=True)
+        folder.chmod(0o750)
+        file, marker = folder / "devices.json", folder / "changed"
+        self.addCleanup(lambda: [path.unlink(missing_ok=True) for path in (file, marker)])
+
+        def groups():
+            """The groups in the file, after a change that Umbra was told about."""
+            self.assertTrue(marker.exists())
+            marker.unlink()
+            return json.loads(file.read_text())["groups"]
+
+        def peer(*arguments):
+            code, data = relay("peer", *arguments)
+            self.assertEqual((code, data.get("applied")), (0, True), data)
+            self.assertNotIn("warning", data)
+
+        self.start(("[egress]", f'[names]\nfile = "{file}"\n[egress]'))
+        self.assertEqual(groups(), [])
+        self.assertEqual(file.stat().st_mode & 0o777, 0o640)
+        peer("hostname", "phone", "phone")
+        self.assertFalse(marker.exists(), "nobody can look up a client without a group")
+        peer("group", "phone", "home")
+        self.assertEqual(groups(), [{
+            "networks": ["10.77.0.3/32", "fd77::3/128"],
+            "devices": [{"hostname": "phone", "addresses": ["10.77.0.3", "fd77::3"]}]}])
+        peer("group", "laptop", "home")
+        self.assertEqual(len(groups()[0]["networks"]), 4)
+        self.assertEqual(relay("peer", "hostname", "laptop", "phone")[0], 1, "taken")
+        self.assertEqual(relay("reload")[0], 0)
+        self.assertFalse(marker.exists(), "nothing changed")
+        hostnames = {p["name"]: p["hostname"] for p in relay("status")[1]["peers"]}
+        self.assertEqual(hostnames, {"laptop": None, "phone": "phone"})
+        peer("hostname", "phone", "--none")
+        self.assertEqual(groups(), [])
+
+        # The gateway must keep working when the names cannot be written.
+        self.change(str(file), "/missing/devices.json")
+        code, data = relay("reload")
+        self.assertEqual(code, 0)
+        self.assertIn("device names were not updated", data["warning"])
+        self.assertEqual(seen_as("laptop", WEB4), PUBLIC4)
+
     def test_only_clients_of_the_same_group_reach_each_other(self):
         def group(*arguments):
             code, data = relay("peer", "group", *arguments)
