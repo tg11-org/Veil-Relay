@@ -25,7 +25,7 @@ Nothing on the internet can open a connection to a client. The gateway's tunnel 
 
 NAT is on by default for both address families. A gateway with a routed IPv6 prefix can turn it off.
 
-The rules are in the nftables table `inet veilrelay`. Relay never reads or changes other tables. A packet has to be accepted by every table, so other firewalls can still block it.
+The rules are in the nftables table `inet veilrelay`. They run before other firewalls, and set the packet mark `0x1000` on packets between clients that may reach each other, so that another firewall can require it. Relay never reads or changes other tables. A packet has to be accepted by every table, so other firewalls can still block it.
 
 ## Keys
 
@@ -39,7 +39,7 @@ A Relay operator can see each client's address and destinations. Relay does not 
 
 - The gateway learns the internet interface when it starts or reloads. After a change of that interface, run `veilrelay reload`.
 - There are no limits for the bandwidth or connections of a client.
-- Restarting `nftables.service` clears every table on many systems. `status` then reports `damaged`, and `reload` repairs it. Until then, the isolation rules are missing.
+- Restarting `nftables.service` clears every table on many systems. `status` then reports `damaged`, and `reload` repairs it. Until then, the isolation rules are missing. The ufw lines in the [deployment guide](deployment.md#let-devices-reach-each-other) keep clients apart in that case.
 
 ## Tests
 
@@ -49,6 +49,7 @@ A Relay operator can see each client's address and destinations. Relay does not 
 - no reply to unknown clients, and no use of another client's address
 - every closed destination in the table above
 - groups: every pair of three clients, for IPv4, IPv6, TCP, UDP and ICMP, while clients join, change and leave groups
+- a second firewall that keeps clients apart when the rules of Relay are missing
 - adding and removing clients without losing a packet of another client
 - a failed start, and the exact restoration of routes, firewall and kernel settings
 

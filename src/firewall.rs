@@ -13,6 +13,10 @@ use crate::config::Config;
 use crate::sys;
 
 pub const TABLE: &str = "veilrelay";
+/// Set on packets between clients that may reach each other. Another firewall
+/// on the server can require it, and then blocks clients from each other when
+/// this table is missing. See docs/deployment.md.
+const APPROVED_MARK: u32 = 0x1000;
 
 /// Addresses that are not on the public internet (RFC 6890).
 const PRIVATE_V4: &str = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, \
@@ -81,7 +85,8 @@ pub fn render(config: &Config, egress: &BTreeSet<String>) -> Result<String> {
     writeln!(out, "  chain forward {{")?;
     writeln!(
         out,
-        "    type filter hook forward priority filter; policy accept;"
+        // Before other firewalls, so that they can see the mark.
+        "    type filter hook forward priority filter - 5; policy accept;"
     )?;
     // The tunnel's packets are smaller. Some networks drop the ICMP messages
     // that would tell a server so, and connections would hang.
@@ -91,6 +96,7 @@ pub fn render(config: &Config, egress: &BTreeSet<String>) -> Result<String> {
             "    {direction} \"{tunnel}\" tcp flags syn tcp option maxseg size set rt mtu"
         )?;
     }
+    let approve = format!("meta mark set meta mark | {APPROVED_MARK:#x} accept");
     // Both ends must be in the same group. There is no exception for
     // established connections, so leaving a group also ends open ones.
     // WireGuard has already checked that the source address is the client's own.
@@ -108,7 +114,7 @@ pub fn render(config: &Config, egress: &BTreeSet<String>) -> Result<String> {
                     out,
                     "    iifname \"{tunnel}\" oifname \"{tunnel}\" \
                      {family} saddr {{ {members} }} {family} daddr {{ {members} }} \
-                     accept comment \"group {group}\""
+                     {approve} comment \"group {group}\""
                 )?;
             }
         }
@@ -117,7 +123,7 @@ pub fn render(config: &Config, egress: &BTreeSet<String>) -> Result<String> {
         out,
         "    iifname \"{tunnel}\" oifname \"{tunnel}\" {}",
         if config.egress.peer_to_peer {
-            "accept"
+            approve.as_str()
         } else {
             "counter drop"
         }

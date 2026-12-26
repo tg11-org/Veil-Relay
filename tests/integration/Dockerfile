@@ -8,7 +8,7 @@ RUN cargo build --release --locked
 FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      wireguard-tools nftables iproute2 iputils-ping procps tcpdump python3 \
+      wireguard-tools nftables iptables iproute2 iputils-ping procps tcpdump python3 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/veilrelay /usr/bin/
 ENV VEIL_TEST_CONTAINER=1
