@@ -64,7 +64,7 @@ sudo veilrelay peer group laptop home
 sudo veilrelay peer group phone home
 ```
 
-`sudo veilrelay peer add NAME --public-key KEY --group home` does the same for a new client, and `sudo veilrelay peer group phone --none` takes a client out again. Running clients stay connected. The devices then reach each other at their tunnel addresses, such as `10.77.0.2`.
+`sudo veilrelay peer add NAME --public-key KEY --group home` does the same for a new client, and `sudo veilrelay peer group phone --none` takes a client out again. `sudo veilrelay group rename home family` and `sudo veilrelay group remove family` change all clients of a group at once. Running clients stay connected. The devices then reach each other at their tunnel addresses, such as `10.77.0.2`.
 
 Two other firewalls can still block this:
 

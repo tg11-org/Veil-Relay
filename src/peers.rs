@@ -94,6 +94,31 @@ pub fn set_group(text: &str, name: &str, group: Option<&str>) -> Result<String> 
     Ok(changed)
 }
 
+/// Renames a group, or removes it with `None`, for all of its clients at once.
+/// Returns the names of those clients.
+pub fn change_group(text: &str, old: &str, new: Option<&str>) -> Result<(String, Vec<String>)> {
+    let config = Config::parse(text)?;
+    let members: Vec<String> = config
+        .peers
+        .iter()
+        .filter(|peer| peer.group.as_deref() == Some(old))
+        .map(|peer| peer.name.clone())
+        .collect();
+    ensure!(!members.is_empty(), "there is no group named {old:?}");
+    if let Some(new) = new {
+        // Otherwise a typing mistake could connect two people's devices.
+        ensure!(
+            !config.groups().contains_key(new),
+            "there is already a group named {new:?}; move the clients one by one to join it"
+        );
+    }
+    let mut changed = text.to_owned();
+    for name in &members {
+        changed = set_group(&changed, name, new)?;
+    }
+    Ok((changed, members))
+}
+
 /// The first address that neither the gateway nor another client uses.
 fn free_address(config: &Config, network: &IpNet) -> Result<IpNet> {
     let gateway = IpNet::from(network.addr());
@@ -233,6 +258,37 @@ mod tests {
         assert!(set_group(EXAMPLE, "tablet", Some("home")).is_err());
         assert!(set_group(EXAMPLE, "laptop", Some("Home")).is_err());
         assert!(add(EXAMPLE, "tablet", KEY, Some("")).is_err());
+    }
+
+    #[test]
+    fn renames_and_removes_whole_groups() {
+        let (text, _) = add(EXAMPLE, "tablet", KEY, Some("work")).unwrap();
+        let text = set_group(&text, "laptop", Some("home")).unwrap();
+        let text = set_group(&text, "phone", Some("home")).unwrap();
+        let groups = |text: &str| -> Vec<Option<String>> {
+            let peers = Config::parse(text).unwrap().peers;
+            peers.into_iter().map(|peer| peer.group).collect()
+        };
+        let some = |name: &str| Some(name.to_owned());
+
+        let (renamed, members) = change_group(&text, "home", Some("family")).unwrap();
+        assert_eq!(members, ["laptop", "phone"]);
+        assert_eq!(
+            groups(&renamed),
+            [some("family"), some("family"), some("work")]
+        );
+        let (removed, _) = change_group(&text, "home", None).unwrap();
+        assert_eq!(groups(&removed), [None, None, some("work")]);
+
+        for (old, new) in [
+            ("home", Some("work")),
+            ("home", Some("home")),
+            ("home", Some("Bad")),
+            ("missing", Some("new")),
+            ("missing", None),
+        ] {
+            assert!(change_group(&text, old, new).is_err(), "{old} {new:?}");
+        }
     }
 
     #[test]
