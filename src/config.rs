@@ -1,6 +1,6 @@
 //! The versioned `relay.toml` configuration and its validation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -67,7 +67,8 @@ pub struct Egress {
     pub nat_ipv4: bool,
     /// Translate client IPv6 addresses. Not needed with routed IPv6 prefixes.
     pub nat_ipv6: bool,
-    /// Let clients reach each other.
+    /// Let all clients reach each other. To allow it only between some clients,
+    /// give those a `group` instead.
     pub peer_to_peer: bool,
     /// Let clients reach private networks behind the gateway, such as a home
     /// network. Cloud metadata services use such addresses too.
@@ -126,9 +127,24 @@ pub struct Peer {
     /// Addresses this client may use inside the tunnel.
     #[schemars(with = "Vec<String>")]
     pub allowed_ips: Vec<IpNet>,
+    /// Clients in the same group can reach each other. A client without a
+    /// group can reach no other client.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 impl Config {
+    /// The tunnel addresses of each group's clients.
+    pub fn groups(&self) -> BTreeMap<&str, Vec<IpNet>> {
+        let mut groups: BTreeMap<&str, Vec<IpNet>> = BTreeMap::new();
+        for peer in &self.peers {
+            if let Some(group) = &peer.group {
+                groups.entry(group).or_default().extend(&peer.allowed_ips);
+            }
+        }
+        groups
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read {}", path.display()))?;
@@ -207,6 +223,9 @@ impl Config {
                 keys.insert(&peer.public_key),
                 "peer {name:?} has the same public key as another peer"
             );
+            if let Some(group) = &peer.group {
+                check_group(group).with_context(|| format!("peer {name:?} group"))?;
+            }
             ensure!(
                 !peer.allowed_ips.is_empty(),
                 "peer {name:?} has no allowed_ips"
@@ -248,6 +267,20 @@ pub fn check_interface_name(name: &str) -> Result<()> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
         "interface name {name:?} must be 1 to 15 letters, digits, '-', '_' or '.'"
+    );
+    Ok(())
+}
+
+/// Lowercase only, so that "Home" and "home" cannot become two groups.
+pub fn check_group(name: &str) -> Result<()> {
+    ensure!(
+        (1..=32).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !name.starts_with('-'),
+        "group name {name:?} must be 1 to 32 lowercase letters, digits or '-', \
+         and cannot start with '-'"
     );
     Ok(())
 }
@@ -312,6 +345,23 @@ mod tests {
         assert!(error_after("max_peers = 64", "max_peers = 1").contains("max_peers"));
         assert!(error_after("max_peers", "max_peer").contains("max_peer"));
         assert!(error_after("\"veilrelay0\"", "\"x;reboot\"").contains("interface name"));
+    }
+
+    #[test]
+    fn groups_collect_the_addresses_of_their_clients() {
+        assert!(Config::parse(EXAMPLE).unwrap().groups().is_empty());
+        let group = |name: &str| format!("[[peer]]\ngroup = \"{name}\"");
+        let config = Config::parse(&EXAMPLE.replace("[[peer]]", &group("home"))).unwrap();
+        let groups = config.groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups["home"].len(), 4);
+        for bad in ["", "Home", "-home", "a b", "x\\\" accept", &"a".repeat(33)] {
+            let error = error_after(
+                "name = \"laptop\"",
+                &format!("name = \"laptop\"\ngroup = \"{bad}\""),
+            );
+            assert!(error.contains("group name"), "{error}");
+        }
     }
 
     #[test]

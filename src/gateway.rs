@@ -283,6 +283,7 @@ pub enum Phase {
 #[derive(Debug, Serialize)]
 pub struct PeerStatus {
     pub name: String,
+    pub group: Option<String>,
     pub connected: bool,
     pub seconds_since_handshake: Option<u64>,
     pub received_bytes: u64,
@@ -327,6 +328,7 @@ pub fn status(config: &Config) -> Result<Status> {
         let configured = config.peers.iter().find(|p| p.public_key == fields[0]);
         status.peers.push(PeerStatus {
             name: configured.map_or("(not in the configuration)".into(), |p| p.name.clone()),
+            group: configured.and_then(|p| p.group.clone()),
             connected: age.is_some_and(|age| age < SESSION_LIFETIME),
             seconds_since_handshake: age.map(|age| age.as_secs()),
             received_bytes: number(5),

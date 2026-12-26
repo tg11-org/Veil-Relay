@@ -15,8 +15,11 @@ Relay offers no open proxy. The optional HTTP CONNECT and SOCKS5 services of Pha
 | Internet, over IPv4 and IPv6 | Allowed, through the interface of the default route or `egress.interface` |
 | DNS on the gateway | Allowed. `services` lists the open ports |
 | Anything else on the gateway, also through its public address | Closed |
-| Other clients | Closed, unless `peer_to_peer` is `true` |
+| Other clients in the same `group` | Allowed, in both directions and on all ports |
+| All other clients | Closed, unless `peer_to_peer` is `true` |
 | Private networks behind the gateway, containers, and cloud metadata services | Closed, unless `allow_private_destinations` is `true` |
+
+A client is in one group or in none. WireGuard ties each address to a key, so a client cannot claim the address of a group member. A client that leaves its group, or is removed, loses its open connections to the group too.
 
 Nothing on the internet can open a connection to a client. The gateway's tunnel address answers only inside the tunnel.
 
@@ -45,6 +48,7 @@ A Relay operator can see each client's address and destinations. Relay does not 
 - forwarding with and without NAT, for IPv4, IPv6, TCP, UDP and ICMP
 - no reply to unknown clients, and no use of another client's address
 - every closed destination in the table above
+- groups: every pair of three clients, for IPv4, IPv6, TCP, UDP and ICMP, while clients join, change and leave groups
 - adding and removing clients without losing a packet of another client
 - a failed start, and the exact restoration of routes, firewall and kernel settings
 

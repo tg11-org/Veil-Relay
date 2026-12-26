@@ -91,6 +91,28 @@ pub fn render(config: &Config, egress: &BTreeSet<String>) -> Result<String> {
             "    {direction} \"{tunnel}\" tcp flags syn tcp option maxseg size set rt mtu"
         )?;
     }
+    // Both ends must be in the same group. There is no exception for
+    // established connections, so leaving a group also ends open ones.
+    // WireGuard has already checked that the source address is the client's own.
+    for (group, networks) in config.groups() {
+        for v4 in [true, false] {
+            let members: Vec<_> = networks
+                .iter()
+                .filter(|network| network.addr().is_ipv4() == v4)
+                .map(|network| network.trunc().to_string())
+                .collect();
+            if !members.is_empty() {
+                let family = family(v4);
+                let members = members.join(", ");
+                writeln!(
+                    out,
+                    "    iifname \"{tunnel}\" oifname \"{tunnel}\" \
+                     {family} saddr {{ {members} }} {family} daddr {{ {members} }} \
+                     accept comment \"group {group}\""
+                )?;
+            }
+        }
+    }
     writeln!(
         out,
         "    iifname \"{tunnel}\" oifname \"{tunnel}\" {}",

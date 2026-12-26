@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 WORK = pathlib.Path("/work")
 CONFIG = WORK / "relay.toml"
@@ -164,7 +165,7 @@ def setup():
     start_web("isp", 80)
     start_web("lan", 80)
     start_web("gateway", 22, 53)
-    for name in ("laptop", "phone"):
+    for name in CLIENTS:
         start_web(name, 80)
     return public
 
@@ -254,8 +255,8 @@ class RelayTest(unittest.TestCase):
         assert old in text, old
         CONFIG.write_text(text.replace(old, new))
 
-    def add(self, name):
-        code, data = relay("peer", "add", name, "--public-key", self.public[name])
+    def add(self, name, *options):
+        code, data = relay("peer", "add", name, "--public-key", self.public[name], *options)
         self.assertEqual(code, 0, data)
         number = CLIENTS[name]
         self.assertEqual(data["addresses"], [f"10.77.0.{number}/32", f"fd77::{number}/128"])
@@ -358,6 +359,97 @@ class Access(RelayTest):
         self.assertEqual(seen_as("laptop", "10.77.0.3"), "10.77.0.2")
         self.assertEqual(seen_as("laptop", "fd77::3"), "fd77::2")
 
+    def reach(self):
+        """Every pair of clients in which the first one can reach the second."""
+        def probe(route):
+            source, target, prefix = route
+            address, own = f"{prefix}{CLIENTS[target]}", f"{prefix}{CLIENTS[source]}"
+            answers = {seen_as(source, address, kind=kind) for kind in ("tcp", "udp")}
+            answers.add(own if ping(source, address) else None)
+            return route, own, answers
+
+        found = set()
+        routes = [(source, target, prefix) for source in CLIENTS for target in CLIENTS
+                  if source != target for prefix in ("10.77.0.", "fd77::")]
+        # At the same time, because each blocked attempt takes a second.
+        with ThreadPoolExecutor(len(routes)) as pool:
+            for route, own, answers in pool.map(probe, routes):
+                self.assertEqual(len(answers), 1, (route, answers))
+                if answers != {None}:
+                    # The other device sees the real tunnel address.
+                    self.assertEqual(answers, {own})
+                    found.add(route)
+        both = {(a, b) for a, b, _ in found}
+        self.assertEqual(len(found), 2 * len(both), f"IPv4 and IPv6 differ: {found}")
+        return both
+
+    def test_only_clients_of_the_same_group_reach_each_other(self):
+        def group(*arguments):
+            code, data = relay("peer", "group", *arguments)
+            self.assertEqual((code, data.get("applied")), (0, True), data)
+
+        self.start()
+        self.assertTrue(self.add("stranger")["applied"])
+        wait_for(lambda: ping("stranger", WEB4), "the third client to connect")
+        self.assertEqual(self.reach(), set())
+
+        group("laptop", "home")
+        self.assertEqual(self.reach(), set(), "a group of one")
+        group("phone", "home")
+        pair = {("laptop", "phone"), ("phone", "laptop")}
+        self.assertEqual(self.reach(), pair, "a client without a group stays out")
+        group("stranger", "other")
+        self.assertEqual(self.reach(), pair, "a client of another group stays out")
+        self.assertEqual({p["name"]: p["group"] for p in relay("status")[1]["peers"]},
+                         {"laptop": "home", "phone": "home", "stranger": "other"})
+
+        # A group opens nothing else.
+        for address in (LAN4, LAN6, "169.254.169.254"):
+            self.assertIsNone(seen_as("laptop", address))
+        self.assertIsNone(seen_as("laptop", "10.77.0.1", 22))
+        self.assertEqual(seen_as("laptop", WEB4), PUBLIC4)
+
+        # The rules come from the file, so they survive a restart.
+        self.assertEqual(relay("down")[0], 0)
+        self.assertEqual(relay("up")[0], 0)
+        for name in CLIENTS:
+            sh("ip", "-n", name, "link", "set", "wg0", "down")
+            configure(name, "wg0", f"fd77::{CLIENTS[name]}/128")
+            sh("ip", "-n", name, "route", "replace", "default", "dev", "wg0")
+            sh("ip", "-n", name, "-6", "route", "replace", "default", "dev", "wg0")
+            wait_for(lambda: ping(name, WEB4), f"{name} to connect again")
+        self.assertEqual(self.reach(), pair)
+
+        group("phone", "other")
+        self.assertEqual(self.reach(), {("phone", "stranger"), ("stranger", "phone")})
+        group("phone", "--none")
+        self.assertEqual(self.reach(), set())
+
+    def test_leaving_a_group_ends_open_connections(self):
+        self.add("laptop", "--group", "home")
+        self.add("phone", "--group", "home")
+        self.assertEqual(relay("up")[0], 0)
+        for name in ("laptop", "phone"):
+            wait_for(lambda: ping(name, WEB4), f"{name} to connect")
+        pings = subprocess.Popen([*ns("laptop"), "ping", "-i", "0.1", "-c", "40", "10.77.0.3"],
+                                 stdout=subprocess.PIPE, text=True)
+        time.sleep(1.5)
+        self.assertEqual(relay("peer", "group", "phone", "--none")[0], 0)
+        received = int(re.search(r"(\d+) received", pings.communicate(timeout=30)[0]).group(1))
+        self.assertTrue(5 <= received <= 30, received)
+
+    def test_a_removed_client_leaves_nothing_to_its_successor(self):
+        self.add("laptop", "--group", "home")
+        self.add("phone", "--group", "home")
+        self.assertEqual(relay("up")[0], 0)
+        wait_for(lambda: ping("laptop", WEB4), "the client to connect")
+        self.assertEqual(relay("peer", "remove", "phone")[0], 0)
+        self.assertNotIn("10.77.0.3", sh(*ns("gateway"), "nft", "list", "ruleset").stdout)
+        self.assertIsNone(self.add("phone")["group"])
+        wait_for(lambda: ping("phone", WEB4), "the client with the same address to connect")
+        self.assertFalse(ping("phone", "10.77.0.2"))
+        self.assertFalse(ping("laptop", "10.77.0.3"))
+
     def test_private_networks_are_closed(self):
         self.start()
         for address in (LAN4, LAN6, "169.254.169.254"):
@@ -411,6 +503,9 @@ class Management(RelayTest):
         for arguments in (("add", "laptop", "--public-key", self.public["phone"]),
                           ("add", "phone", "--public-key", self.public["laptop"]),
                           ("add", "phone", "--public-key", "abc"),
+                          ("add", "phone", "--public-key", self.public["phone"], "--group", "A b"),
+                          ("group", "laptop", "Home"),
+                          ("group", "phone", "home"),
                           ("remove", "phone")):
             code, data = relay("peer", *arguments)
             self.assertEqual(code, 1)
