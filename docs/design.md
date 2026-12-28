@@ -1,6 +1,6 @@
 # Design
 
-Relay configures the WireGuard kernel module, IP forwarding and nftables. The kernel moves the packets, so after `up` no Relay process is left.
+Relay configures the WireGuard kernel module, IP forwarding and nftables. The kernel moves the packets, so after `up` no Relay process is left. The only exception is the optional [service for direct paths](#direct-paths).
 
 ## Access
 
@@ -28,6 +28,17 @@ Nothing on the internet can open a connection to a client. The gateway's tunnel 
 NAT is on by default for both address families. A gateway with a routed IPv6 prefix can turn it off.
 
 The rules are in the nftables table `inet veilrelay`. They run before other firewalls, and set the packet mark `0x1000` on packets between clients that may reach each other, so that another firewall can require it. Relay never reads or changes other tables. A packet has to be accepted by every table, so other firewalls can still block it.
+
+## Direct paths
+
+Off by default. With `direct.enabled`, `veilrelay direct` runs as a service and tells devices of the same group where the others are, so that they can connect without the gateway. The [design and protocol](https://github.com/tg11-org/Veil/blob/main/docs/architecture/direct-paths.md) are in the Veil repository.
+
+- It listens only on the tunnel addresses. WireGuard has already proven who asks.
+- It mentions a device only while that device asks too. A device without the program is never mentioned, and nobody learns its address.
+- It reads the groups again for each question, so a device that leaves its group is no longer mentioned.
+- Devices of a group learn each other's public address, and behind the same router also the local one. Relay reveals this nowhere else.
+- It answers at most 64 connections at a time, and 4 from one device.
+- When it stops, devices go back to the gateway.
 
 ## Changes
 

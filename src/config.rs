@@ -26,6 +26,8 @@ pub struct Config {
     pub limits: Limits,
     #[serde(default)]
     pub names: Names,
+    #[serde(default)]
+    pub direct: Direct,
     /// Clients that may connect. Every other client is ignored.
     #[serde(default, rename = "peer")]
     pub peers: Vec<Peer>,
@@ -128,6 +130,26 @@ pub struct Names {
     pub file: Option<PathBuf>,
 }
 
+/// Direct paths between devices of the same group, for `veilrelay direct`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Direct {
+    /// Tell devices of a group where the others are, if both ask for it. They
+    /// then learn each other's public address.
+    pub enabled: bool,
+    /// TCP port on the gateway's tunnel addresses.
+    pub port: u16,
+}
+
+impl Default for Direct {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 7765,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Peer {
@@ -204,6 +226,7 @@ impl Config {
             !self.services.tcp.contains(&0) && !self.services.udp.contains(&0),
             "services contains port 0"
         );
+        ensure!(self.direct.port != 0, "direct.port is 0");
         ensure!(
             interface.private_key_file.is_absolute(),
             "interface.private_key_file must be an absolute path"

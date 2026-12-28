@@ -1,0 +1,36 @@
+[Unit]
+Description=Veil Relay (direct paths between devices)
+Documentation=https://github.com/tg11-org/Veil-Relay
+# It listens on the gateway's tunnel addresses.
+Requires=veilrelay.service
+PartOf=veilrelay.service
+After=veilrelay.service
+
+[Service]
+ExecStart=/usr/bin/veilrelay direct
+Restart=on-failure
+RestartSec=5
+
+# WireGuard tells only a network administrator where the clients are.
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_NETLINK AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+TasksMax=100
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -576,6 +576,72 @@ class Access(RelayTest):
             self.assertIsNone(seen_as("isp", address))
 
 
+class Direct(RelayTest):
+    """The answers that devices need for direct paths. Real direct paths are
+    tested in the Veil repository."""
+
+    def serve(self):
+        with open(WORK / "direct.log", "w") as log:
+            process = subprocess.Popen(
+                [*ns("gateway"), "veilrelay", "-c", str(CONFIG), "direct"], stdout=log, stderr=log)
+        self.addCleanup(process.wait, 5)
+        self.addCleanup(process.terminate)
+        wait_for(lambda: "listening" in (WORK / "direct.log").read_text(), "veilrelay direct")
+
+    def ask(self, name, heard=(), text=None):
+        question = {"version": 1, "local": ["192.168.1.5:7"], "heard": [self.public[n] for n in heard]}
+        code = f"""
+import socket
+s = socket.create_connection(("10.77.0.1", 7765), 2)
+s.sendall({(text or json.dumps(question)).encode() + bytes([10])!r})
+print(s.makefile().readline())
+"""
+        answer = sh(*ns(name), sys.executable, "-c", code, check=False).stdout.strip()
+        if not answer:
+            return None
+        names = {key: name for name, key in self.public.items()}
+        return {names[d["key"]]: d for d in json.loads(answer)["devices"]}
+
+    def test_off_by_default(self):
+        self.start()
+        code, data = relay("direct")
+        self.assertEqual(code, 1)
+        self.assertIn("direct paths are off", data["error"])
+        self.assertNotIn("7765", sh(*ns("gateway"), "nft", "list", "ruleset").stdout)
+
+    def test_introduces_only_devices_of_a_group(self):
+        self.start(("[egress]", "[direct]\nenabled = true\n[egress]"))
+        self.add("stranger")
+        wait_for(lambda: ping("stranger", WEB4), "the third client to connect")
+        self.serve()
+        for name in ("laptop", "phone", "stranger", "laptop"):
+            self.assertEqual(self.ask(name), {}, "nobody is in a group")
+        for name in ("laptop", "phone"):
+            relay("peer", "group", name, "home")
+        relay("peer", "group", "stranger", "other")
+        self.assertEqual(self.ask("laptop"), {}, "phone does not take part yet")
+        found = self.ask("phone")
+        self.assertEqual(list(found), ["laptop"])
+        port = sh(*ns("laptop"), "wg", "show", "wg0", "listen-port").stdout.strip()
+        # Not the local address, because phone is in another network.
+        self.assertEqual(found["laptop"]["endpoints"], [f"172.31.2.2:{port}"])
+        self.assertEqual(found["laptop"]["addresses"], ["10.77.0.2/32", "fd77::2/128"])
+        self.assertIsNone(found["laptop"]["direct_in"])
+        self.assertEqual(self.ask("stranger"), {})
+
+        self.ask("laptop", heard=["phone"])
+        self.assertIsNotNone(self.ask("phone", heard=["laptop"])["laptop"]["direct_in"])
+        # Leaving the group works for the very next question.
+        relay("peer", "group", "laptop", "--none")
+        self.assertEqual(self.ask("phone", heard=["laptop"]), {})
+        self.assertEqual(self.ask("laptop", heard=["phone"]), {})
+
+        for text in ("", "{}", "[" * 9000, "x" * 40000, '{"version": 2}'):
+            self.assertIsNone(self.ask("phone", text=text), text[:20])
+        self.assertEqual(self.ask("phone"), {}, "it still works")
+        self.assertIsNone(seen_as("isp", PUBLIC4, 7765), "closed to the internet")
+
+
 class Management(RelayTest):
     def test_clients_change_without_interrupting_others(self):
         self.start()

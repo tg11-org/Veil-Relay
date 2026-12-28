@@ -11,6 +11,7 @@ This project follows [Semantic Versioning](https://semver.org).
 - `peer add` and `peer remove`, which also update a running gateway. `peer add` prints the client's configuration, and needs the new setting `interface.public_endpoint`.
 - Groups: clients with the same `group` can reach each other, and all others stay isolated. `peer add --group` and `peer group` set it, `group rename` and `group remove` change a whole group, and `status` shows it. Approved packets carry a mark, so that ufw can be a second barrier.
 - Host names: `peer hostname` names a client, and the new setting `names.file` passes the names to Umbra, so that clients in a group find each other.
+- Direct paths, off by default: `veilrelay direct` and the service `veilrelay-direct` tell devices of the same group where the others are, if both ask. The new settings are under `direct`.
 - `genkey`, and a `status` that lists clients.
 - systemd unit, deployment guide, and tests in network namespaces.
 

@@ -31,6 +31,13 @@ max_peers = 64
 # For Umbra, so that clients in a group find each other by hostname.
 # file = "/run/veil-names/devices.json"
 
+[direct]
+# true lets devices of a group connect to each other without the gateway, if
+# they ask for it. They then learn each other's public address. Needs the
+# service veilrelay-direct, see docs/deployment.md.
+enabled = false
+port = 7765
+
 # Example keys. Replace them with your clients' public keys.
 [[peer]]
 name = "laptop"

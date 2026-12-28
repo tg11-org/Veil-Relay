@@ -22,7 +22,7 @@ use crate::sys;
 const STATE_DIR: &str = "/run/veilrelay";
 const STATE_FILE: &str = "/run/veilrelay/state.json";
 /// WireGuard renews a session in use every 2 minutes and drops it after 3.
-const SESSION_LIFETIME: Duration = Duration::from_secs(180);
+pub const SESSION_LIFETIME: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Serialize, Deserialize)]
 struct State {
