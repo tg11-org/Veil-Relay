@@ -29,6 +29,10 @@ NAT is on by default for both address families. A gateway with a routed IPv6 pre
 
 The rules are in the nftables table `inet veilrelay`. They run before other firewalls, and set the packet mark `0x1000` on packets between clients that may reach each other, so that another firewall can require it. Relay never reads or changes other tables. A packet has to be accepted by every table, so other firewalls can still block it.
 
+## Changes
+
+`up`, `reload`, `down` and every command that changes `relay.toml` hold a lock on its directory, so they run one after another. If the running gateway cannot apply a change, Relay puts the old file back, so a change that was reported as failed never takes effect later.
+
 ## Keys
 
 The private key is in a file of its own, and Relay refuses one that other users can read. It is given to `wg` on standard input, never on a command line. Clients create their own keys. Relay needs only the public key, and cannot show a client's private key to anyone.
