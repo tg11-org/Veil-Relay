@@ -593,7 +593,7 @@ class Direct(RelayTest):
         code = f"""
 import socket
 s = socket.create_connection(("10.77.0.1", 7765), 2)
-s.sendall({(text or json.dumps(question)).encode() + bytes([10])!r})
+s.sendall({(json.dumps(question) if text is None else text).encode() + bytes([10])!r})
 print(s.makefile().readline())
 """
         answer = sh(*ns(name), sys.executable, "-c", code, check=False).stdout.strip()
