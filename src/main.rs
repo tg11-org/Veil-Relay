@@ -14,7 +14,8 @@ mod names;
 mod peers;
 mod sys;
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
@@ -173,16 +174,20 @@ fn execute(cli: &Cli) -> Result<Report> {
             }
         }
         Command::Up => {
+            let _lock = lock(&cli.config)?;
             let config = Config::load(&cli.config)?;
             gateway::up(&config)?;
             running("running", &config)
         }
         Command::Reload => {
+            let _lock = lock(&cli.config)?;
             let config = Config::load(&cli.config)?;
             gateway::reload(&config)?;
             running("reloaded", &config)
         }
         Command::Down => {
+            // Stopping has to work without a configuration too.
+            let _lock = lock(&cli.config).ok();
             gateway::down()?;
             Report {
                 exit: 0,
@@ -260,20 +265,46 @@ fn status(cli: &Cli) -> Result<Report> {
     })
 }
 
-/// Changes the configuration file, and applies it if the gateway runs.
+/// Waits until no other command changes the gateway. Two changes at once would
+/// both start from the same file, and the second would undo the first. The lock
+/// ends with the returned value. It is on the directory, because each change
+/// replaces the file itself.
+fn lock(config: &Path) -> Result<File> {
+    let directory = match config.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let wait = || -> std::io::Result<File> {
+        let directory = File::open(directory)?;
+        directory.lock()?;
+        Ok(directory)
+    };
+    wait().with_context(|| format!("cannot lock {}", directory.display()))
+}
+
+/// Changes the configuration file, and applies it if the gateway runs. If that
+/// fails, the old file is put back. Otherwise the next change would apply this
+/// one too, long after it was reported as failed.
 fn edit(cli: &Cli, change: impl Fn(&str) -> Result<(String, Report)>) -> Result<Report> {
     gateway::require_root()?;
+    let _lock = lock(&cli.config)?;
     let path = cli.config.display();
-    let text =
+    let old =
         std::fs::read_to_string(&cli.config).with_context(|| format!("cannot read {path}"))?;
-    let (text, mut report) = change(&text).with_context(|| format!("{path} was not changed"))?;
-    peers::replace_file(&cli.config, &text)?;
+    let (new, mut report) = change(&old).with_context(|| format!("{path} was not changed"))?;
     let running = gateway::is_running()?;
+    peers::replace_file(&cli.config, &new)?;
     if running {
-        let config = Config::parse(&text)?;
-        gateway::reload(&config).with_context(|| {
-            format!("{path} was changed, but the running gateway was NOT updated")
-        })?;
+        let config = Config::parse(&new)?;
+        if let Err(error) = gateway::reload(&config) {
+            peers::replace_file(&cli.config, &old)
+                .with_context(|| format!("{error:#}; {path} was changed all the same"))?;
+            // In case the failed attempt was already partly applied.
+            let _ = gateway::reload(&Config::parse(&old)?);
+            return Err(error.context(format!(
+                "{path} was not changed, because the running gateway could not be updated"
+            )));
+        }
         publish_names(&config, &mut report);
     }
     report.data["applied"] = json!(running);

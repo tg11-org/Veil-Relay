@@ -14,6 +14,11 @@ This project follows [Semantic Versioning](https://semver.org).
 - `genkey`, and a `status` that lists clients.
 - systemd unit, deployment guide, and tests in network namespaces.
 
+### Fixed
+
+- Two changes at the same time no longer undo each other. Commands that change the gateway wait for each other.
+- A change that the running gateway cannot apply is removed from `relay.toml` again. Before, it stayed there, and the next change applied it.
+
 ## 0.1.0 (unreleased)
 
 ### Added

@@ -605,6 +605,45 @@ class Management(RelayTest):
             self.assertIn("was not changed", data["error"])
             self.assertEqual((CONFIG.read_text(), CONFIG.stat().st_mode), (text, mode))
 
+    def test_changes_at_the_same_time_are_all_kept(self):
+        self.start()
+        names = [f"device-{number}" for number in range(8)]
+
+        def add(name):
+            private = sh("wg", "genkey").stdout
+            public = sh("wg", "pubkey", input=private).stdout.strip()
+            return relay("peer", "add", name, "--public-key", public)
+        with ThreadPoolExecutor(len(names)) as pool:
+            results = list(pool.map(add, names))
+        self.assertEqual([code for code, _ in results], [0] * len(names), results)
+        addresses = {data["addresses"][0] for _, data in results}
+        self.assertEqual(len(addresses), len(names))
+        connected = {peer["name"] for peer in relay("status")[1]["peers"]}
+        self.assertEqual(connected, {"laptop", "phone", *names})
+
+    def test_a_change_that_cannot_be_applied_is_undone(self):
+        self.start()
+        text = CONFIG.read_text()
+        routes = [(family, sh("ip", "-n", "gateway", family, "route", "show", "default")
+                   .stdout.split()) for family in ("-4", "-6")]
+        for family, _ in routes:
+            sh("ip", "-n", "gateway", family, "route", "delete", "default")
+        for arguments in (("add", "stranger", "--public-key", self.public["stranger"]),
+                          ("remove", "phone")):
+            code, data = relay("peer", *arguments)
+            self.assertEqual(code, 1)
+            self.assertIn("was not changed", data["error"])
+            self.assertEqual(CONFIG.read_text(), text)
+        for family, route in routes:
+            sh("ip", "-n", "gateway", family, "route", "add", *route)
+
+        # The failed changes do not come back with a later one.
+        self.assertEqual(relay("peer", "group", "laptop", "home")[0], 0)
+        self.assertIsNone(seen_as("stranger", WEB4))
+        self.assertEqual(seen_as("phone", WEB4), PUBLIC4)
+        self.assertEqual(relay("peer", "remove", "phone")[0], 0)
+        self.assertIsNone(seen_as("phone", WEB4))
+
     def test_failed_start_undoes_everything(self):
         blocker = subprocess.Popen([*ns("gateway"), sys.executable, "-c",
                                     "import socket,time\ns=socket.socket(2,2)\n"
