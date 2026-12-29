@@ -7,6 +7,7 @@
 compile_error!("veilrelay currently supports Linux only");
 
 mod config;
+mod direct;
 mod firewall;
 mod gateway;
 mod host;
@@ -67,6 +68,12 @@ enum Command {
     /// Rename or remove a whole group. "peer group" moves single clients
     #[command(subcommand)]
     Group(GroupCommand),
+    /// Help devices of a group to connect directly, until stopped. Off by default
+    Direct {
+        /// Seconds between two questions of a device
+        #[arg(long, default_value_t = 2.0)]
+        interval: f64,
+    },
     /// Create the private key file and print the public key
     Genkey,
     /// Show version information
@@ -198,6 +205,10 @@ fn execute(cli: &Cli) -> Result<Report> {
         Command::Status => status(cli)?,
         Command::Peer(ref command) => edit(cli, |text| change_peers(text, command))?,
         Command::Group(ref command) => edit(cli, |text| change_groups(text, command))?,
+        Command::Direct { interval } => {
+            gateway::require_root()?;
+            match direct::serve(&cli.config, interval)? {}
+        }
         Command::Genkey => {
             let file = Config::load(&cli.config)?.interface.private_key_file;
             let public = sys::generate_key(&file)?;

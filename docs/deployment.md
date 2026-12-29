@@ -98,6 +98,26 @@ sudo veilrelay peer hostname phone phone
 
 The first `phone` is the client, and the second is its name in DNS. `--none` removes the name. A name works after a few seconds, and only for devices in the same group. Two groups can use the same name.
 
+## Let devices connect directly
+
+Optional, and off by default. Devices of a group can then send to each other without the gateway, if they run a program for it, such as [Veil's for Windows](https://github.com/tg11-org/Veil/tree/main/direct). They learn each other's public address, so ask the people in the group first. In `relay.toml`:
+
+```
+[direct]
+enabled = true
+```
+
+Then start the service. With ufw, also open its port inside the tunnel:
+
+```
+sudo veilrelay reload
+sudo ufw allow in on veilrelay0 to any port 7765 proto tcp
+sudo install -m 0644 packaging/systemd/veilrelay-direct.service /etc/systemd/system/
+sudo systemctl enable --now veilrelay-direct
+```
+
+To turn it off, run `sudo systemctl disable --now veilrelay-direct`. All devices use the gateway again after about 10 seconds. Then set `enabled = false`, run `sudo veilrelay reload`, and remove the ufw rule.
+
 ## What changes on the server
 
 | Change | Undone by `down` |

@@ -69,7 +69,10 @@ pub fn render(config: &Config, egress: &BTreeSet<String>) -> Result<String> {
     writeln!(out, "    icmp type echo-request accept")?;
     writeln!(out, "    icmpv6 type echo-request accept")?;
     for (protocol, ports) in [("tcp", &config.services.tcp), ("udp", &config.services.udp)] {
-        let ports: BTreeSet<_> = ports.iter().collect();
+        let mut ports: BTreeSet<_> = ports.iter().collect();
+        if protocol == "tcp" && config.direct.enabled {
+            ports.insert(&config.direct.port);
+        }
         if !ports.is_empty() {
             let ports: Vec<_> = ports.iter().map(ToString::to_string).collect();
             writeln!(

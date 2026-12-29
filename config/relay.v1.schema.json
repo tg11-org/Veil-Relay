@@ -3,6 +3,13 @@
   "title": "Relay configuration (relay.toml), schema version 1",
   "type": "object",
   "properties": {
+    "direct": {
+      "$ref": "#/$defs/Direct",
+      "default": {
+        "enabled": false,
+        "port": 7765
+      }
+    },
     "egress": {
       "$ref": "#/$defs/Egress",
       "default": {
@@ -60,6 +67,26 @@
     "interface"
   ],
   "$defs": {
+    "Direct": {
+      "description": "Direct paths between devices of the same group, for `veilrelay direct`.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Tell devices of a group where the others are, if both ask for it. They\nthen learn each other's public address.",
+          "type": "boolean",
+          "default": false
+        },
+        "port": {
+          "description": "TCP port on the gateway's tunnel addresses.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 7765,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "Egress": {
       "type": "object",
       "properties": {
