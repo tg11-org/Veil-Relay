@@ -29,6 +29,11 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// Connections at the same time, in total and from one device.
 const MAX_CONNECTIONS: usize = 64;
 const MAX_FROM_ONE: usize = 4;
+/// Each question starts two programs. A device asks once in each interval, and
+/// once more when it stops. This many can come at once, and then
+/// `QUESTIONS_PER_INTERVAL` more in each interval.
+const MAX_BURST: f64 = 16.0;
+const QUESTIONS_PER_INTERVAL: f64 = 4.0;
 
 #[derive(Debug, Deserialize)]
 struct Question {
@@ -210,37 +215,59 @@ fn connected(interface: &str) -> Result<BTreeMap<String, SocketAddr>> {
 struct Shared {
     config: PathBuf,
     coordinator: Mutex<Coordinator>,
-    connections: Mutex<BTreeMap<IpAddr, usize>>,
+    interval: Duration,
+    clients: Mutex<BTreeMap<IpAddr, Client>>,
+}
+
+struct Client {
+    open: usize,
+    /// How many connections it may still make now.
+    left: f64,
+    updated: Instant,
+}
+
+impl Client {
+    fn refill(&mut self, interval: Duration, now: Instant) {
+        let intervals = now.duration_since(self.updated).as_secs_f64() / interval.as_secs_f64();
+        self.left = (self.left + intervals * QUESTIONS_PER_INTERVAL).min(MAX_BURST);
+        self.updated = now;
+    }
 }
 
 /// Counts a connection for as long as it exists.
 struct Slot<'a>(&'a Shared, IpAddr);
 
 impl<'a> Slot<'a> {
-    fn take(shared: &'a Shared, source: IpAddr) -> Option<Self> {
-        let mut open = shared
-            .connections
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let total: usize = open.values().sum();
-        let own = open.entry(source).or_default();
-        if total >= MAX_CONNECTIONS || *own >= MAX_FROM_ONE {
+    fn take(shared: &'a Shared, source: IpAddr, now: Instant) -> Option<Self> {
+        let clients = shared.clients.lock();
+        let mut clients = clients.unwrap_or_else(PoisonError::into_inner);
+        // Those that are still limited stay, or a new connection would reset
+        // the limit.
+        clients.retain(|_, client| {
+            client.refill(shared.interval, now);
+            client.open > 0 || client.left < MAX_BURST
+        });
+        let total: usize = clients.values().map(|client| client.open).sum();
+        let client = clients.entry(source).or_insert(Client {
+            open: 0,
+            left: MAX_BURST,
+            updated: now,
+        });
+        if total >= MAX_CONNECTIONS || client.open >= MAX_FROM_ONE || client.left < 1.0 {
             return None;
         }
-        *own += 1;
+        client.open += 1;
+        client.left -= 1.0;
         Some(Self(shared, source))
     }
 }
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        let open = self.0.connections.lock();
-        let mut open = open.unwrap_or_else(PoisonError::into_inner);
-        if let Some(own) = open.get_mut(&self.1) {
-            *own -= 1;
-            if *own == 0 {
-                open.remove(&self.1);
-            }
+        let clients = self.0.clients.lock();
+        let mut clients = clients.unwrap_or_else(PoisonError::into_inner);
+        if let Some(client) = clients.get_mut(&self.1) {
+            client.open -= 1;
         }
     }
 }
@@ -286,7 +313,8 @@ pub fn serve(path: &Path, interval: f64) -> Result<Infallible> {
     let shared = Arc::new(Shared {
         config: path.to_owned(),
         coordinator: Mutex::new(Coordinator::new(Duration::from_secs_f64(interval))),
-        connections: Mutex::default(),
+        interval: Duration::from_secs_f64(interval),
+        clients: Mutex::default(),
     });
     // Only on the tunnel addresses. The firewall rules close them to others.
     let mut listeners = Vec::new();
@@ -325,7 +353,7 @@ fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
         let shared = Arc::clone(shared);
         thread::spawn(move || {
             let source = source.ip();
-            if let Some(_slot) = Slot::take(&shared, source)
+            if let Some(_slot) = Slot::take(&shared, source, Instant::now())
                 && let Err(error) = handle(&shared, &stream, source)
             {
                 eprintln!("veilrelay: no answer for {source}: {error:#}");
@@ -445,20 +473,58 @@ mod tests {
         assert_eq!(test.ask("10.77.0.3", &[], &[LAPTOP])[0].direct_in, None);
     }
 
+    fn shared() -> Shared {
+        let interval = Duration::from_secs(2);
+        Shared {
+            config: PathBuf::new(),
+            coordinator: Mutex::new(Coordinator::new(interval)),
+            interval,
+            clients: Mutex::default(),
+        }
+    }
+
     #[test]
     fn one_device_cannot_use_up_all_connections() {
-        let shared = Shared {
-            config: PathBuf::new(),
-            coordinator: Mutex::new(Coordinator::new(Duration::from_secs(2))),
-            connections: Mutex::default(),
-        };
+        let shared = shared();
+        let now = Instant::now();
         let (one, other) = ("10.77.0.2".parse().unwrap(), "10.77.0.3".parse().unwrap());
         let taken: Vec<_> = (0..MAX_FROM_ONE)
-            .map(|_| Slot::take(&shared, one).unwrap())
+            .map(|_| Slot::take(&shared, one, now).unwrap())
             .collect();
-        assert!(Slot::take(&shared, one).is_none());
-        assert!(Slot::take(&shared, other).is_some());
+        assert!(Slot::take(&shared, one, now).is_none());
+        assert!(Slot::take(&shared, other, now).is_some());
         drop(taken);
-        assert!(Slot::take(&shared, one).is_some());
+        assert!(Slot::take(&shared, one, now).is_some());
+    }
+
+    #[test]
+    fn one_device_cannot_ask_all_the_time() {
+        let shared = shared();
+        let mut now = Instant::now();
+        let (one, other) = ("10.77.0.2".parse().unwrap(), "10.77.0.3".parse().unwrap());
+        let count = |now| {
+            (0..100)
+                .filter(|_| Slot::take(&shared, one, now).is_some())
+                .count()
+        };
+        assert_eq!(count(now), 16);
+        assert!(
+            Slot::take(&shared, other, now).is_some(),
+            "others are not affected"
+        );
+        now += Duration::from_secs(2);
+        assert_eq!(count(now), 4);
+        // The normal pace, with the shortest pause that a device makes.
+        for _ in 0..1000 {
+            now += Duration::from_millis(1500);
+            assert!(Slot::take(&shared, one, now).is_some());
+        }
+        now += Duration::from_secs(60);
+        assert!(Slot::take(&shared, other, now).is_some());
+        assert_eq!(
+            shared.clients.lock().unwrap().len(),
+            1,
+            "idle ones are forgotten"
+        );
     }
 }
