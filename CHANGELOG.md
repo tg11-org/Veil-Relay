@@ -17,6 +17,7 @@ This project follows [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- A single device can no longer keep the gateway busy by asking `veilrelay direct` without a pause.
 - Two changes at the same time no longer undo each other. Commands that change the gateway wait for each other.
 - A change that the running gateway cannot apply is removed from `relay.toml` again. Before, it stayed there, and the next change applied it.
 
