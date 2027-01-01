@@ -4,9 +4,10 @@
 //! decrypts, and nftables decides what may pass. No Relay process keeps
 //! running.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -15,12 +16,19 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, check_interface_name};
+use crate::direct;
 use crate::firewall;
 use crate::sys;
 
 /// In /run, because a restart of the system also clears what this describes.
 const STATE_DIR: &str = "/run/veilrelay";
 const STATE_FILE: &str = "/run/veilrelay/state.json";
+/// Where the clients were when the gateway stopped. Unlike the state, it has to
+/// survive a restart of the system.
+const PLACES_DIR: &str = "/var/lib/veilrelay";
+const PLACES_FILE: &str = "/var/lib/veilrelay/places.json";
+/// Afterwards, most clients have connected again or are somewhere else.
+const PLACES_LIFETIME: Duration = Duration::from_secs(600);
 /// WireGuard renews a session in use every 2 minutes and drops it after 3.
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(180);
 
@@ -56,6 +64,82 @@ impl State {
         };
         save().with_context(|| format!("cannot save {STATE_FILE}"))
     }
+}
+
+/// The places of the clients that were connected when the gateway stopped.
+///
+/// A client does not notice a restart. It keeps using a session that the new
+/// gateway cannot read: for 15 seconds if it sends something, and for up to 2
+/// minutes if it only waits. So the gateway connects to the clients instead.
+#[derive(Debug, Serialize, Deserialize)]
+struct Places {
+    saved: SystemTime,
+    clients: BTreeMap<String, SocketAddr>,
+}
+
+impl Places {
+    fn save(interface: &str) -> Result<()> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let places = Self {
+            saved: SystemTime::now(),
+            clients: direct::connected(interface)?,
+        };
+        let save = || -> io::Result<()> {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(PLACES_DIR)?;
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(PLACES_FILE)?;
+            serde_json::to_writer(file, &places)?;
+            Ok(())
+        };
+        save().with_context(|| format!("cannot save {PLACES_FILE}"))
+    }
+
+    /// Also removes the file, because where clients are is private.
+    fn take() -> BTreeMap<String, SocketAddr> {
+        let text = fs::read_to_string(PLACES_FILE).unwrap_or_default();
+        let _ = fs::remove_file(PLACES_FILE);
+        serde_json::from_str::<Self>(&text)
+            .ok()
+            .filter(|places| {
+                places
+                    .saved
+                    .elapsed()
+                    .is_ok_and(|age| age < PLACES_LIFETIME)
+            })
+            .map(|places| places.clients)
+            .unwrap_or_default()
+    }
+}
+
+/// Starts a handshake with each of these clients at once.
+fn reconnect(config: &Config, places: &BTreeMap<String, SocketAddr>) -> Result<()> {
+    let mut arguments = vec!["set".to_owned(), config.interface.name.clone()];
+    for peer in &config.peers {
+        if let Some(place) = places.get(&peer.public_key) {
+            let place = place.to_string();
+            // Turning the keepalive on sends a packet, which needs a session.
+            for words in [
+                ["endpoint", &place],
+                ["persistent-keepalive", "25"],
+                ["persistent-keepalive", "off"],
+            ] {
+                arguments.extend(["peer", &peer.public_key].map(str::to_owned));
+                arguments.extend(words.map(str::to_owned));
+            }
+        }
+    }
+    if arguments.len() > 2 {
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        sys::run("wg", &arguments)?;
+    }
+    Ok(())
 }
 
 pub fn require_root() -> Result<()> {
@@ -217,7 +301,12 @@ fn start(config: &Config, prepared: &Prepared) -> Result<()> {
                 "cannot open UDP port {}; another program may use it",
                 interface.listen_port
             )
-        })
+        })?;
+    if let Err(error) = reconnect(config, &Places::take()) {
+        // They connect by themselves, only later.
+        eprintln!("veilrelay: clients need up to 2 minutes to connect again: {error:#}");
+    }
+    Ok(())
 }
 
 /// Applies a changed configuration. Unchanged clients stay connected.
@@ -260,6 +349,9 @@ pub fn down() -> Result<()> {
     require_root()?;
     let state = State::load()?.context("not running")?;
     if sys::interface_exists(&state.interface) {
+        if let Err(error) = Places::save(&state.interface) {
+            eprintln!("veilrelay: after a restart, clients connect more slowly: {error:#}");
+        }
         sys::run("ip", &["link", "delete", &state.interface])?;
     }
     for (path, value) in state.sysctls.iter().rev() {

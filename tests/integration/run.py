@@ -319,6 +319,19 @@ class Forwarding(RelayTest):
         self.assertTrue(sizes)
         self.assertLessEqual(max(sizes), 1380)
 
+    def test_clients_are_connected_again_after_a_restart(self):
+        self.start()
+        places = pathlib.Path("/var/lib/veilrelay/places.json")
+        self.assertEqual(relay("down")[0], 0)
+        self.assertEqual(places.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(relay("peer", "remove", "phone")[0], 0)
+        self.assertEqual(relay("up")[0], 0)
+        self.assertFalse(places.exists(), "where clients are is private")
+        # The clients send nothing, so they cannot notice it themselves.
+        wait_for(lambda: relay("status")[1]["peers"][0]["connected"], "the laptop", 5)
+        self.assertEqual([p["name"] for p in relay("status")[1]["peers"]], ["laptop"])
+        self.assertTrue(ping("laptop", WEB4))
+
     def test_down_restores_everything(self):
         self.assertEqual(self.before["sysctls"], ["0", "0", "0", "1"])
         self.start()

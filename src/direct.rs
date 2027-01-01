@@ -26,6 +26,9 @@ const PROTOCOL_VERSION: u32 = 1;
 const MAX_QUESTION: u64 = 16 * 1024;
 const MAX_LOCAL: usize = 4;
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// A device without answers keeps its direct paths for this long, or for 4
+/// intervals if that is longer.
+const LEASE: Duration = Duration::from_secs(10);
 /// Connections at the same time, in total and from one device.
 const MAX_CONNECTIONS: usize = 64;
 const MAX_FROM_ONE: usize = 4;
@@ -72,6 +75,7 @@ struct Report {
 
 struct Coordinator {
     interval: Duration,
+    started: Instant,
     reports: BTreeMap<String, Report>,
     /// When both devices of a pair switch, with the smaller key first.
     switches: BTreeMap<(String, String), Instant>,
@@ -97,15 +101,26 @@ fn usable_local(text: &str, config: &Config) -> Option<SocketAddr> {
 }
 
 impl Coordinator {
-    fn new(interval: Duration) -> Self {
+    fn new(interval: Duration, now: Instant) -> Self {
         Self {
             interval,
+            started: now,
             reports: BTreeMap::new(),
             switches: BTreeMap::new(),
         }
     }
 
+    /// How long a device counts as taking part after a question. Longer than
+    /// it keeps its own paths without an answer. Otherwise a few lost
+    /// questions would end a direct path that works.
+    fn fresh(&self) -> Duration {
+        LEASE.max(4 * self.interval) + self.interval
+    }
+
     /// `connected` has the place from which the gateway receives each client.
+    /// None right after a start, if this device hears one that has not asked
+    /// yet: leaving that one out of the answer would end a path that works.
+    /// Without an answer, the device keeps its paths, but only for `LEASE`.
     fn answer(
         &mut self,
         config: &Config,
@@ -113,13 +128,13 @@ impl Coordinator {
         source: IpAddr,
         question: &Question,
         now: Instant,
-    ) -> Answer {
+    ) -> Option<Answer> {
         let mut answer = Answer {
             version: PROTOCOL_VERSION,
             interval: self.interval.as_secs_f64(),
             devices: Vec::new(),
         };
-        let fresh = 4 * self.interval;
+        let fresh = self.fresh();
         self.reports
             .retain(|_, report| now.duration_since(report.time) <= fresh);
         let me = config
@@ -127,7 +142,7 @@ impl Coordinator {
             .iter()
             .find(|peer| peer.allowed_ips.iter().any(|net| net.contains(&source)));
         let Some((me, group)) = me.and_then(|me| Some((me, me.group.as_ref()?))) else {
-            return answer;
+            return Some(answer);
         };
         let own_key = me.public_key.as_str();
         let own_place = connected.get(own_key);
@@ -145,7 +160,16 @@ impl Coordinator {
                 .map(|peer| peer.public_key.clone())
                 .collect(),
         };
+        let unknown = |key: &str| report.heard.contains(key) && !self.reports.contains_key(key);
+        let waiting = now.duration_since(self.started) <= fresh
+            && config
+                .peers
+                .iter()
+                .any(|peer| peer.group.as_ref() == Some(group) && unknown(&peer.public_key));
         self.reports.insert(own_key.to_owned(), report);
+        if waiting {
+            return None;
+        }
 
         for other in &config.peers {
             let key = other.public_key.as_str();
@@ -173,7 +197,7 @@ impl Coordinator {
                 direct_in: self.direct_in(own_key, key, now),
             });
         }
-        answer
+        Some(answer)
     }
 
     /// WireGuard drops packets that arrive on a path which the receiver does
@@ -191,7 +215,7 @@ impl Coordinator {
 }
 
 /// Not "wg show dump", because that includes the private key.
-fn connected(interface: &str) -> Result<BTreeMap<String, SocketAddr>> {
+pub fn connected(interface: &str) -> Result<BTreeMap<String, SocketAddr>> {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
     let handshakes = sys::run("wg", &["show", interface, "latest-handshakes"])?;
     let active: BTreeSet<&str> = handshakes
@@ -290,7 +314,8 @@ fn handle(shared: &Shared, stream: &TcpStream, source: IpAddr) -> Result<()> {
         .coordinator
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .answer(&config, &connected, source, &question, Instant::now());
+        .answer(&config, &connected, source, &question, Instant::now())
+        .context("just started, and waiting for the other devices to ask")?;
     let mut text = serde_json::to_string(&answer)?;
     text.push('\n');
     let mut stream = stream;
@@ -312,7 +337,10 @@ pub fn serve(path: &Path, interval: f64) -> Result<Infallible> {
     );
     let shared = Arc::new(Shared {
         config: path.to_owned(),
-        coordinator: Mutex::new(Coordinator::new(Duration::from_secs_f64(interval))),
+        coordinator: Mutex::new(Coordinator::new(
+            Duration::from_secs_f64(interval),
+            Instant::now(),
+        )),
         interval: Duration::from_secs_f64(interval),
         clients: Mutex::default(),
     });
@@ -381,19 +409,24 @@ mod tests {
             let text = include_str!("../config/relay.toml")
                 .replace("name = \"laptop\"", &format!("name = \"laptop\"\n{laptop}"))
                 .replace("name = \"phone\"", &format!("name = \"phone\"\n{phone}"));
+            let now = Instant::now();
             Self {
-                coordinator: Coordinator::new(Duration::from_secs(2)),
+                coordinator: Coordinator::new(Duration::from_secs(2), now),
                 config: Config::parse(&text).unwrap(),
                 connected: [
                     (LAPTOP.to_owned(), "198.51.100.2:1000".parse().unwrap()),
                     (PHONE.to_owned(), "203.0.113.2:2000".parse().unwrap()),
                 ]
                 .into(),
-                now: Instant::now(),
+                now,
             }
         }
 
         fn ask(&mut self, source: &str, local: &[&str], heard: &[&str]) -> Vec<Device> {
+            self.try_ask(source, local, heard).unwrap()
+        }
+
+        fn try_ask(&mut self, source: &str, local: &[&str], heard: &[&str]) -> Option<Vec<Device>> {
             let list = |items: &[&str]| items.iter().map(ToString::to_string).collect();
             let question = Question {
                 version: 1,
@@ -403,7 +436,7 @@ mod tests {
             let source = source.parse().unwrap();
             self.coordinator
                 .answer(&self.config, &self.connected, source, &question, self.now)
-                .devices
+                .map(|answer| answer.devices)
         }
     }
 
@@ -417,7 +450,7 @@ mod tests {
         assert_eq!(found[0].key, LAPTOP);
         assert_eq!(found[0].endpoints, ["198.51.100.2:1000".parse().unwrap()]);
         assert_eq!(test.ask("10.77.0.99", &[], &[]), [], "an unknown address");
-        test.now += Duration::from_secs(9);
+        test.now += Duration::from_secs(13);
         assert_eq!(test.ask("10.77.0.3", &[], &[]), [], "laptop stopped asking");
 
         for (laptop, phone) in [("", ""), (HOME, ""), (HOME, "group = \"work\"")] {
@@ -455,6 +488,8 @@ mod tests {
     #[test]
     fn both_switch_at_the_same_moment() {
         let mut test = Test::new(HOME, HOME);
+        test.ask("10.77.0.2", &[], &[]);
+        test.ask("10.77.0.3", &[], &[]);
         test.ask("10.77.0.2", &[], &[PHONE]);
         assert_eq!(test.ask("10.77.0.3", &[], &[])[0].direct_in, None);
         assert_eq!(
@@ -473,11 +508,32 @@ mod tests {
         assert_eq!(test.ask("10.77.0.3", &[], &[LAPTOP])[0].direct_in, None);
     }
 
+    #[test]
+    fn a_restart_does_not_end_paths_that_work() {
+        // The laptop asks first, and the phone is not known yet.
+        let mut test = Test::new(HOME, HOME);
+        assert_eq!(test.try_ask("10.77.0.2", &[], &[PHONE]), None);
+        let found = test.ask("10.77.0.3", &[], &[LAPTOP]);
+        assert!(found[0].direct_in.is_some());
+        let found = test.ask("10.77.0.2", &[], &[PHONE]);
+        assert!(found[0].direct_in.is_some());
+
+        // A device of another group is no reason to wait.
+        let mut test = Test::new(HOME, "group = \"work\"");
+        assert_eq!(test.ask("10.77.0.2", &[], &[PHONE]), []);
+
+        // A phone that does not come back.
+        let mut test = Test::new(HOME, HOME);
+        assert_eq!(test.try_ask("10.77.0.2", &[], &[PHONE]), None);
+        test.now += Duration::from_secs(13);
+        assert_eq!(test.ask("10.77.0.2", &[], &[PHONE]), []);
+    }
+
     fn shared() -> Shared {
         let interval = Duration::from_secs(2);
         Shared {
             config: PathBuf::new(),
-            coordinator: Mutex::new(Coordinator::new(interval)),
+            coordinator: Mutex::new(Coordinator::new(interval, Instant::now())),
             interval,
             clients: Mutex::default(),
         }

@@ -20,6 +20,9 @@ CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/run
+# Where the clients were, so that they are connected again quickly.
+StateDirectory=veilrelay
+StateDirectoryMode=0700
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

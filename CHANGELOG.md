@@ -17,6 +17,8 @@ This project follows [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- After a restart of the gateway, clients are connected again within about a second. Before, it took 15 seconds, and up to 2 minutes for a client that only waits. This needs the new `veilrelay.service`.
+- A restart of `veilrelay direct`, or a few lost questions, no longer interrupts direct paths that work.
 - A single device can no longer keep the gateway busy by asking `veilrelay direct` without a pause.
 - Two changes at the same time no longer undo each other. Commands that change the gateway wait for each other.
 - A change that the running gateway cannot apply is removed from `relay.toml` again. Before, it stayed there, and the next change applied it.
