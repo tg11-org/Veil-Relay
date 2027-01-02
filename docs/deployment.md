@@ -124,6 +124,7 @@ To turn it off, run `sudo systemctl disable --now veilrelay-direct`. All devices
 | --- | --- |
 | Network interface `veilrelay0` | Yes |
 | nftables table `inet veilrelay` | Yes |
+| `/var/lib/veilrelay/places.json`, where clients were when the gateway stopped | No. The next `up` deletes it |
 | IPv4 and IPv6 forwarding turned on | Yes, if they were off before |
 | `accept_ra` from 1 to 2 on the internet interface, so that the server keeps its own IPv6 route | Yes, if it was changed |
 
@@ -140,6 +141,7 @@ sudo systemctl disable --now veilrelay
 sudo ufw delete allow 51820/udp
 sudo ufw delete allow in on veilrelay0 to any port 53
 sudo ufw route delete allow in on veilrelay0 out on eth0
+sudo rm -rf /var/lib/veilrelay
 sudo rm -r /etc/veilrelay /usr/bin/veilrelay /etc/systemd/system/veilrelay.service
 ```
 

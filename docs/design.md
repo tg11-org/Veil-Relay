@@ -44,13 +44,19 @@ Off by default. With `direct.enabled`, `veilrelay direct` runs as a service and 
 
 `up`, `reload`, `down` and every command that changes `relay.toml` hold a lock on its directory, so they run one after another. If the running gateway cannot apply a change, Relay puts the old file back, so a change that was reported as failed never takes effect later.
 
+## Restarts
+
+A client does not notice that the gateway restarted, and keeps using a session that the new gateway cannot read. WireGuard notices this after 15 seconds if the client sends something, and after up to 2 minutes if it only waits for others. Therefore `down` saves where the connected clients are, and `up` connects to them at once. After a crash or a power failure nothing was saved, and clients need the longer time. The same is true for a stop of more than 10 minutes.
+
+After `veilrelay direct` restarts, it gives a device no answer while that device hears another one that has not asked yet. Devices keep their direct paths for 10 seconds without an answer, so a short restart does not interrupt them.
+
 ## Keys
 
 The private key is in a file of its own, and Relay refuses one that other users can read. It is given to `wg` on standard input, never on a command line. Clients create their own keys. Relay needs only the public key, and cannot show a client's private key to anyone.
 
 ## What the operator can see
 
-A Relay operator can see each client's address and destinations. Relay does not record them. `status` shows the name, the last handshake and byte counters of each client, and leaves out its network address.
+A Relay operator can see each client's address and destinations. Relay does not record them, with one exception: `down` writes the addresses of the connected clients to `/var/lib/veilrelay/places.json`, which only root can read, and the next `up` deletes it. `status` shows the name, the last handshake and byte counters of each client, and leaves out its network address.
 
 ## Known limits
 
@@ -68,6 +74,7 @@ A Relay operator can see each client's address and destinations. Relay does not 
 - groups: every pair of three clients, for IPv4, IPv6, TCP, UDP and ICMP, while clients join, change and leave groups
 - a second firewall that keeps clients apart when the rules of Relay are missing
 - adding and removing clients without losing a packet of another client
+- a restart of the gateway, after which waiting clients can be reached at once
 - a failed start, and the exact restoration of routes, firewall and kernel settings
 
 The Veil repository has another test, with systemd, reboots, ufw, Cloak and Umbra: `integration-tests/full-tunnel.sh`.
