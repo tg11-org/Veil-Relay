@@ -956,6 +956,14 @@ class Inspect(RelayTest):
         device, = self.outside()["devices"]
         self.assertEqual((device["total"], device["watched"]), (total, False))
 
+    def test_the_certificate_can_be_downloaded(self):
+        self.start_watching()
+        file = WORK / "downloaded.cer"
+        sh(*ns("laptop"), "curl", "-sS", "-f", "-m", "5", "--resolve", f"mitm.it:80:{WEB4}",
+           "-o", str(file), "http://mitm.it/cert/cer")
+        self.assertEqual(ssl.PEM_cert_to_DER_cert(file.read_text()),
+                         ssl.PEM_cert_to_DER_cert(pathlib.Path(self.OWN_CA).read_text()))
+
     def test_names_in_packets(self):
         sys.path.insert(0, "/usr/lib/veilrelay")
         import outside
