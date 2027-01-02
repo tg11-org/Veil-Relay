@@ -960,13 +960,14 @@ class Inspect(RelayTest):
         self.start_watching()
         file = WORK / "downloaded.cer"
 
-        def download(scheme):
-            return sh(*ns("laptop"), "curl", "-sS", "-f", "-m", "5", "--connect-to", f"::{WEB4}:",
+        def download(scheme, port):
+            # Not port 80: the server there speaks first, as no web server does.
+            return sh(*ns("laptop"), "curl", "-sS", "-f", "-m", "5", "--connect-to", f"::{WEB4}:{port}",
                       "-o", str(file), f"{scheme}://mitm.it/cert/cer", check=False).returncode
         # Browsers try https first. That must not hide the page.
         for _ in range(3):
-            self.assertEqual(download("https"), 60)
-        self.assertEqual(download("http"), 0)
+            self.assertEqual(download("https", 443), 60)
+        self.assertEqual(download("http", 8080), 0)
         self.assertEqual(ssl.PEM_cert_to_DER_cert(file.read_text()),
                          ssl.PEM_cert_to_DER_cert(pathlib.Path(self.OWN_CA).read_text()))
 
