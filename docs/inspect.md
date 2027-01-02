@@ -19,7 +19,7 @@ Optional, and off by default. `veilrelay inspect` sends the traffic of one clien
 - The gateway sees a device, not its programs. Close other programs, or compare the log with and without the one that interests you.
 - QUIC (HTTP/3) is blocked for a watched device. Programs then use HTTPS over TCP, which mitmproxy can read.
 - Windows [pins the certificate](https://learn.microsoft.com/windows/privacy/configure-windows-diagnostic-data-in-your-organization) for its own diagnostic data, so that goes to `*.events.data.microsoft.com` unread. You see that it is sent, when, and how much. Microsoft's Diagnostic Data Viewer shows the contents on the device itself.
-- The first connection to a server fails if the program refuses the certificate. The next ones pass through unread for 10 minutes, and then it is tried again.
+- The first connection to a server fails if the program refuses the certificate. The next ones pass through unread for 10 minutes, and then it is tried again. After you download the certificate, it is tried again every minute for 10 minutes.
 
 ## What an internet provider sees
 
@@ -90,7 +90,7 @@ Without `viewers`, only the gateway itself can open the page, for example throug
    ```
 
    On other systems, open `http://mitm.it` in a browser. Firefox has its own list of certificates, and the page explains how to add it there. If you get a "404", the device is not being watched.
-4. Restart the programs that you want to watch, and open the log on the viewer.
+4. Wait a minute, so that servers which your programs refused before are tried again. Then restart the programs that you want to watch, and open the log on the viewer.
 
 In the search field, `~d microsoft` shows what was read from servers with that name, and `~comment microsoft` shows connections to them that could not be read. `~b TEXT` searches the contents. "File", "Save" downloads the log.
 

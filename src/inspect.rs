@@ -320,6 +320,15 @@ pub fn start(config: &Config, name: &str, minutes: u32) -> Result<Status> {
     status(config)
 }
 
+/// For when the gateway stops. systemd stops the services then, and starts them
+/// again after a restart of the gateway. Without these files, they do not start.
+/// Otherwise they would run without limits, and go on looking at the client.
+pub fn forget() -> Result<()> {
+    stop_watching()?;
+    remove_settings();
+    Ok(())
+}
+
 /// Ends the watching. Without `keep_log`, also deletes the log.
 pub fn stop(keep_log: bool) -> Result<()> {
     gateway::require_root()?;
@@ -359,21 +368,21 @@ pub fn status(config: &Config) -> Result<Status> {
     Ok(Status {
         running,
         watched: watched.collect(),
-        page: running.then(|| page("")).transpose()?,
-        outside_page: running.then(|| page("outside")).transpose()?,
+        page: page("").filter(|_| running),
+        outside_page: page("outside").filter(|_| running),
         viewers: viewers(config).map(|peer| peer.name.clone()).collect(),
     })
 }
 
-fn page(path: &str) -> Result<String> {
-    let text = fs::read_to_string(SETTINGS_FILE)
-        .with_context(|| format!("cannot read {SETTINGS_FILE}"))?;
-    let settings: Value = serde_json::from_str(&text)?;
-    let host: IpAddr = settings["address"].as_str().unwrap_or_default().parse()?;
+/// None if nothing was started, or if the gateway stopped since then.
+fn page(path: &str) -> Option<String> {
+    let text = fs::read_to_string(SETTINGS_FILE).ok()?;
+    let settings: Value = serde_json::from_str(&text).ok()?;
+    let host: IpAddr = settings["address"].as_str()?.parse().ok()?;
     let port = settings["page_port"].as_u64().unwrap_or_default();
-    let place = SocketAddr::new(host, u16::try_from(port)?);
+    let place = SocketAddr::new(host, u16::try_from(port).ok()?);
     let password = settings["password"].as_str().unwrap_or_default();
-    Ok(format!("http://{place}/{path}?token={password}"))
+    Some(format!("http://{place}/{path}?token={password}"))
 }
 
 /// A viewer that was removed is no error, because the website can remove

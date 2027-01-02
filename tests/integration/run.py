@@ -969,6 +969,8 @@ class Inspect(RelayTest):
 
     def test_the_certificate_can_be_downloaded(self):
         self.start_watching()
+        self.assertFalse(self.send("laptop", WORK / "real/ca.pem"), "refuses")
+        self.assertTrue(self.send("laptop", WORK / "real/ca.pem"), "passes through")
         file = WORK / "downloaded.cer"
 
         def download(scheme, port):
@@ -981,6 +983,11 @@ class Inspect(RelayTest):
         self.assertEqual(download("http", 8080), 0)
         self.assertEqual(ssl.PEM_cert_to_DER_cert(file.read_text()),
                          ssl.PEM_cert_to_DER_cert(pathlib.Path(self.OWN_CA).read_text()))
+        # What was refused before is soon tried again, because the certificate
+        # is probably installed now.
+        self.assertFalse(self.send("laptop", self.OWN_CA))
+        time.sleep(61)
+        self.assertTrue(self.send("laptop", self.OWN_CA))
 
     def test_names_in_packets(self):
         sys.path.insert(0, "/usr/lib/veilrelay")
@@ -1060,6 +1067,11 @@ except ConnectionResetError:
         self.assertEqual(relay("inspect", "status")[1]["watched"], [])
         self.assertEqual(relay("down")[0], 0)
         self.assertNotIn("veilrelay_inspect", network_settings()["firewall"])
+        # systemd restarts the services with the gateway, and must find nothing.
+        for file in ("veilrelay/inspect.json", "veilrelay/inspect.env", "veilrelay-watched.json"):
+            self.assertFalse(pathlib.Path("/run", file).exists(), file)
+        status = relay("inspect", "status")[1]
+        self.assertEqual((status["watched"], status["page"]), ([], None))
 
     def test_is_off_by_default(self):
         self.start()
