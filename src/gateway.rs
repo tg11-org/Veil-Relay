@@ -359,7 +359,7 @@ pub fn down() -> Result<()> {
     for (path, value) in state.sysctls.iter().rev() {
         sys::write_sysctl(path, value)?;
     }
-    inspect::stop_watching()?;
+    inspect::forget()?;
     firewall::remove()?;
     fs::remove_file(STATE_FILE).with_context(|| format!("cannot remove {STATE_FILE}"))
 }

@@ -3,6 +3,8 @@
 Description=Veil Relay (what an internet provider sees of chosen clients)
 Documentation=https://github.com/tg11-org/Veil-Relay/blob/main/docs/inspect.md
 PartOf=veilrelay-inspect.service
+# Also ends this if mitmproxy fails.
+BindsTo=veilrelay-inspect.service
 After=veilrelay-inspect.service
 
 [Service]

@@ -4,6 +4,9 @@ Description=Veil Relay (watches the traffic of chosen clients)
 Documentation=https://github.com/tg11-org/Veil-Relay/blob/main/docs/inspect.md
 PartOf=veilrelay.service
 After=veilrelay.service
+# When the gateway restarts, systemd restarts this too. But its rules are gone
+# then, and so is this file. Nobody is watched until the next start.
+ConditionPathExists=/run/veilrelay/inspect.json
 # Optional. Without it, only the page about the internet provider is missing.
 Wants=veilrelay-inspect-outside.service
 

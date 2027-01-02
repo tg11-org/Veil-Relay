@@ -23,6 +23,10 @@ from mitmproxy.tools.web.app import RequestHandler
 # How long a server stays unread. Then it is tried again, for example because
 # the certificate was installed in the meantime.
 UNREAD_SECONDS = 600
+# After somebody downloads the certificate, it is probably installed soon. Until
+# this time is over, servers are tried again much sooner.
+INSTALL_SECONDS = 600
+SOON_SECONDS = 60
 # What a program says when it does not accept a certificate. Some only close
 # the connection, which also happens for other reasons, so that has to repeat.
 REFUSALS = ("unknown ca", "bad certificate", "certificate unknown")
@@ -93,6 +97,7 @@ def server_name(data):
 class Inspect:
     def __init__(self):
         self.unread = {}
+        self.installing = 0  # until when
         self.closed = collections.Counter()
         self.sizes = collections.OrderedDict()
         self.total = 0
@@ -131,11 +136,12 @@ class Inspect:
         # Only this port. Without encryption, there is nothing to refuse.
         host = f"{name or address[0]}:{address[1]}"
         now = time.monotonic()
+        seconds = SOON_SECONDS if now < self.installing else UNREAD_SECONDS
         self.unread = {host: end for host, end in self.unread.items() if end > now}
         if host not in self.unread:
             logging.warning("%s: %s. Its connections pass through unread for %d minutes.",
-                            host, why, UNREAD_SECONDS // 60)
-        self.unread[host] = now + UNREAD_SECONDS
+                            host, why, seconds // 60)
+        self.unread[host] = now + seconds
         self.apply()
 
     def apply(self):
@@ -176,6 +182,11 @@ class Inspect:
             ctx.master.commands.call("view.flows.remove", old)
 
     def response(self, flow: http.HTTPFlow):
+        if (flow.request.pretty_host == ctx.options.onboarding_host
+                and flow.request.path.startswith("/cert/") and flow.response.status_code == 200):
+            now = time.monotonic()
+            self.installing = now + INSTALL_SECONDS
+            self.unread = {host: min(end, now + SOON_SECONDS) for host, end in self.unread.items()}
         self.keep(flow, sum(len(part.raw_content or b"") for part in (flow.request, flow.response)))
 
     def error(self, flow: http.HTTPFlow):
