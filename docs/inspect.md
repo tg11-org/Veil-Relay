@@ -10,10 +10,11 @@ Optional, and off by default. `veilrelay inspect` sends the traffic of one clien
 | --- | --- |
 | Programs that accept mitmproxy's certificate | Everything: addresses, headers and contents, up to 1 MB each |
 | Programs that refuse it, or all of them before you install the certificate | The server's name, and how many bytes were sent and received |
+| SSH to other servers | The server's address, and how many bytes were sent and received. Search for `~comment SSH` |
 | Other TCP connections | Address and contents |
 | UDP, such as calls and games | Nothing here, but the [second page](#what-an-internet-provider-sees) shows it |
 | DNS | Nothing here, but the second page shows the names |
-| Devices in the same group | Nothing |
+| The gateway itself, such as SSH to it, and devices in the same group | Nothing here, but the second page lists them |
 
 - The gateway sees a device, not its programs. Close other programs, or compare the log with and without the one that interests you.
 - QUIC (HTTP/3) is blocked for a watched device. Programs then use HTTPS over TCP, which mitmproxy can read.
@@ -27,7 +28,11 @@ Optional, and off by default. `veilrelay inspect` sends the traffic of one clien
 - **With Veil:** one encrypted connection to the gateway, when it is used, and how much is sent. The gateway works these numbers out from the device's packets, so they leave out what only WireGuard adds, such as reconnecting. The gateway's own provider sees the connections themselves, but coming from the gateway.
 - **Without Veil:** the servers that the device contacts and the names that it looks up, when, and how much is sent. UDP is included.
 
-It never shows contents, and needs no certificate on the device. A few things differ from a device that is really without Veil:
+Below that, **Only inside Veil** lists connections that no provider sees: to the gateway's address in the tunnel, other devices and private networks. They go past mitmproxy, so that watching a device cannot lock you out of the gateway.
+
+A connection that does not go through the tunnel, for example SSH over Tailscale, is in neither list. The gateway never sees it, or sees only the other tunnel.
+
+The page never shows contents, and needs no certificate on the device. A few things differ from a device that is really without Veil:
 
 - QUIC is blocked while you watch, so programs use TCP instead. A provider can usually read the server's name in both.
 - The page shows lookups that go through the tunnel unencrypted. If a browser encrypts its lookups, a provider cannot read them either.
