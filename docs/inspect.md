@@ -84,7 +84,7 @@ Without `viewers`, only the gateway itself can open the page, for example throug
    certutil -addstore root "%USERPROFILE%\Downloads\mitmproxy-ca-cert.cer"
    ```
 
-   On other systems, open `http://mitm.it` in a browser. Firefox has its own list of certificates, and the page explains how to add it there. If the browser shows "404", it has changed the address to `https`, or the device is not being watched.
+   On other systems, open `http://mitm.it` in a browser. Firefox has its own list of certificates, and the page explains how to add it there. If you get a "404", the device is not being watched.
 4. Restart the programs that you want to watch, and open the log on the viewer.
 
 In the search field, `~d microsoft` shows what was read from servers with that name, and `~comment microsoft` shows connections to them that could not be read. `~b TEXT` searches the contents. "File", "Save" downloads the log.
