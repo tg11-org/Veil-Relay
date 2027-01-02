@@ -36,7 +36,13 @@ SECONDS = 10
 MOST_BARS = 24 * 3600 // SECONDS
 PRIVATE = [ipaddress.ip_network(net) for net in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-    "192.168.0.0/16", "224.0.0.0/3", "::/96", "fc00::/7", "fe80::/10", "ff00::/8")]
+    "192.168.0.0/16", "::/96", "fc00::/7", "fe80::/10")]
+# Announcements to everybody in a network. They lead nowhere in the tunnel.
+EVERYBODY = [ipaddress.ip_network(net) for net in ("224.0.0.0/3", "ff00::/8")]
+
+
+def is_in(address, networks):
+    return any(address in net for net in networks if net.version == address.version)
 
 
 def packet_filter(addresses):
@@ -195,8 +201,8 @@ class Device:
             if protocol == 17:
                 self.lookup(body[8:], now)
             return
-        if any(remote in net for net in PRIVATE if net.version == remote.version):
-            return  # Only reachable through Veil, so a provider never sees it.
+        if is_in(remote, EVERYBODY):
+            return
         kind = {6: "TCP", 17: "UDP", 1: "Ping", 58: "Ping"}.get(protocol, f"Protocol {protocol}")
         if protocol != 6:
             self.count(self.place(None, kind, remote, port, now), side, size, now)
@@ -240,6 +246,8 @@ class Device:
         if key not in self.places:
             self.places[key] = {
                 "name": name, "said_by": said_by, "kind": kind, "address": str(remote), "port": port,
+                # Only reachable through Veil, so a provider never sees it.
+                "inside": is_in(remote, PRIVATE),
                 "connections": 0, "sent": 0, "received": 0, "first": now, "last": now}
             newest(self.places, MOST_PLACES)
         place = self.places[key]

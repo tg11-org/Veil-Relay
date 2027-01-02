@@ -8,6 +8,9 @@ function size(bytes) {
   while (bytes >= 1000 && unit < 4) { bytes /= 1000; unit++; }
   return `${unit ? bytes.toFixed(1) : bytes} ${["B", "KB", "MB", "GB", "TB"][unit]}`;
 }
+// What usually answers at a port. The page says only the number for others.
+const USES = { 21: "FTP", 22: "SSH", 445: "file sharing", 3389: "Remote Desktop", 5900: "VNC" };
+const where = (one) => `${one.address}, ${one.kind}${one.port ? ` ${one.port}` : ""}${one.kind === "TCP" && USES[one.port] ? ` (${USES[one.port]})` : ""}`;
 const time = (seconds) => new Date(seconds * 1000).toLocaleTimeString();
 
 function rows(id, lines, numbers) {
@@ -91,11 +94,12 @@ function render() {
   draw(bars, step);
   rows("bars", bars.map((bar) => [time(bar.time), size(bar.sent), size(bar.received)]), 1);
   const find = $("find").value.trim().toLowerCase();
-  const wanted = (...texts) => texts.some((text) => text && text.includes(find));
-  rows("places", device.places.filter((one) => wanted(one.name, one.address)).sort((a, b) => b.last - a.last)
-    .map((one) => [(one.name || "No name") + (one.said_by === "lookup" ? " *" : ""),
-      `${one.address}${one.port ? `, ${one.kind} ${one.port}` : `, ${one.kind}`}`, time(one.first), time(one.last),
-      one.connections || "", size(one.sent), size(one.received)]), 4);
+  const wanted = (...texts) => texts.some((text) => text && text.toLowerCase().includes(find));
+  for (const [id, inside] of [["places", false], ["inside", true]]) {
+    rows(id, device.places.filter((one) => one.inside === inside && wanted(one.name, where(one))).sort((a, b) => b.last - a.last)
+      .map((one) => [(one.name || "No name") + (one.said_by === "lookup" ? " *" : ""), where(one), time(one.first), time(one.last),
+        one.connections || "", size(one.sent), size(one.received)]), 4);
+  }
   rows("lookups", device.lookups.filter((one) => wanted(one.name)).sort((a, b) => b.last - a.last)
     .map((one) => [one.name, time(one.first), time(one.last), one.count]), 3);
 }

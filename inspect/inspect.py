@@ -79,6 +79,8 @@ class OutsideData(RequestHandler):
 
 def server_name(data):
     """Which server an encrypted connection asks for. None without encryption."""
+    if data.startswith(b"SSH-"):
+        return "SSH"
     if data[:2] != b"\x16\x03":
         return None
     try:
@@ -194,8 +196,12 @@ class Inspect:
         message = flow.messages[-1]
         if "veil" not in flow.metadata:
             flow.metadata["veil"] = {"sent": 0, "received": 0, "kept": 0,
-                                     "server": server_name(message.content)}
+                                     "server": None, "messages": 0}
         state = flow.metadata["veil"]
+        state["messages"] += 1
+        # With SSH, either side can be the first to speak.
+        if state["server"] is None and state["messages"] <= 2:
+            state["server"] = server_name(message.content)
         state["sent" if message.from_client else "received"] += len(message.content)
         state["kept"] += len(message.content)
         unread = state["server"] is not None

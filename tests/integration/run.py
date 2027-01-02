@@ -916,6 +916,10 @@ class Inspect(RelayTest):
         self.assertTrue(self.send("phone", WORK / "real/ca.pem"))
         seen_as("laptop", WEB4, kind="udp")
         seen_as("laptop", WEB6, kind="udp")
+        for host, port in ((WEB4, 80), ("10.77.0.1", 22)):
+            sh(*ns("laptop"), sys.executable, "-c", "import socket\n"
+               f"s = socket.create_connection(({host!r}, {port}), 2)\n"
+               "s.sendall(b'SSH-2.0-test')\ns.recv(99)", check=False)
         question = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x04look\x04test\x00\x00\x01\x00\x01"
         sh(*ns("laptop"), sys.executable, "-c", "import socket\ns = socket.socket(2, 2)\n"
            f"s.sendto({question!r}, ('10.77.0.1', 53))")
@@ -924,10 +928,17 @@ class Inspect(RelayTest):
         self.assertEqual((report["relay"], report["missed"]), (f"{PUBLIC4}:51820", 0))
         device, = report["devices"]
         self.assertEqual((device["name"], device["watched"]), ("laptop", True))
-        places = {(p["name"], p["kind"], p["address"], p["port"]): p for p in device["places"]}
+        # The pings are from waiting until the laptop is connected.
+        places = {(p["name"], p["kind"], p["address"], p["port"]): p for p in device["places"]
+                  if p["kind"] != "Ping"}
         self.assertEqual(set(places), {
             ("telemetry.test", "TCP", WEB4, 443), ("telemetry.test", "TCP", WEB4, 8080),
+            (None, "TCP", WEB4, 80), (None, "TCP", "10.77.0.1", 22),
             (None, "UDP", WEB4, 80), (None, "UDP", WEB6, 80)})
+        self.assertEqual([key for key, place in places.items() if place["inside"]],
+                         [(None, "TCP", "10.77.0.1", 22)])
+        self.assertIn(f"SSH (encrypted, unread): {len('SSH-2.0-test')} bytes sent, {len(PUBLIC4)} bytes received",
+                      [flow["comment"] for flow in self.log()])
         place = places["telemetry.test", "TCP", WEB4, 443]
         self.assertEqual(place["connections"], 1, "the phone must not count")
         self.assertGreater(place["sent"], 500)
