@@ -892,6 +892,103 @@ class Inspect(RelayTest):
         for flow in flows:
             self.assertRegex(flow["comment"], r"unread\): \d+ bytes sent, \d+ bytes received$")
 
+    def outside(self):
+        """What the page about the internet provider shows."""
+        address = self.outside_page.replace("/outside?", "/outside.json?")
+        reply = sh(*ns("phone"), "curl", "-sS", "-m", "5", address).stdout
+        self.assertNotIn("secret-data", reply)
+        return json.loads(reply)
+
+    def test_what_an_internet_provider_sees(self):
+        self.outside_page = self.start_watching()["outside_page"]
+        wait_for(pathlib.Path("/run/veilrelay-inspect-outside/socket").exists, "the service")
+        wait_for(lambda: self.outside()["devices"], "the list of devices")
+
+        def counters():
+            """Bytes from and to the laptop, as WireGuard counts them."""
+            lines = sh(*ns("gateway"), "wg", "show", "veilrelay0", "transfer").stdout.splitlines()
+            return [int(number) for line in lines if self.public["laptop"] in line
+                    for number in line.split()[1:]]
+        before = counters()
+        totals = self.outside()["devices"][0]["total"]
+        self.assertTrue(self.send("laptop", self.OWN_CA))
+        self.assertTrue(self.send("laptop", self.OWN_CA, port=8080, scheme="http"))
+        self.assertTrue(self.send("phone", WORK / "real/ca.pem"))
+        seen_as("laptop", WEB4, kind="udp")
+        seen_as("laptop", WEB6, kind="udp")
+        question = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x04look\x04test\x00\x00\x01\x00\x01"
+        sh(*ns("laptop"), sys.executable, "-c", "import socket\ns = socket.socket(2, 2)\n"
+           f"s.sendto({question!r}, ('10.77.0.1', 53))")
+        time.sleep(2.5)
+        report = self.outside()
+        self.assertEqual((report["relay"], report["missed"]), (f"{PUBLIC4}:51820", 0))
+        device, = report["devices"]
+        self.assertEqual((device["name"], device["watched"]), ("laptop", True))
+        places = {(p["name"], p["kind"], p["address"], p["port"]): p for p in device["places"]}
+        self.assertEqual(set(places), {
+            ("telemetry.test", "TCP", WEB4, 443), ("telemetry.test", "TCP", WEB4, 8080),
+            (None, "UDP", WEB4, 80), (None, "UDP", WEB6, 80)})
+        place = places["telemetry.test", "TCP", WEB4, 443]
+        self.assertEqual(place["connections"], 1, "the phone must not count")
+        self.assertGreater(place["sent"], 500)
+        self.assertGreater(place["received"], 500)
+        self.assertEqual([(one["name"], one["count"]) for one in device["lookups"]], [("look.test", 1)])
+        # The sizes with Veil are worked out, and have to be the real ones. WireGuard does not
+        # count the headers outside of it, and a new session has a few packets of its own.
+        for side, old, new in zip(("sent", "received"), before, counters()):
+            shown = device["total"][side] - totals[side]
+            self.assertGreater(shown, new - old - 600)
+            self.assertLess(shown, (new - old) * 1.5)
+        self.assertEqual(sum(bar["sent"] for bar in device["bars"]), device["total"]["sent"])
+
+        # Only for the viewer, and only with the password.
+        page = self.outside_page
+        for client, address, code in (("phone", page, "200"), ("phone", page[:-1], "403"),
+                                      ("phone", page[:-1].replace("outside", "outside.json"), "403"),
+                                      ("laptop", page, "000")):
+            self.assertEqual(sh(*ns(client), "curl", "-s", "-m", "2", "-o", "/dev/null", "-w",
+                                "%{http_code}", address, check=False).stdout, code)
+
+        self.assertEqual(relay("inspect", "stop", "--keep-log")[0], 0)
+        time.sleep(1.5)
+        total = self.outside()["devices"][0]["total"]
+        self.assertTrue(self.send("laptop", WORK / "real/ca.pem"))
+        device, = self.outside()["devices"]
+        self.assertEqual((device["total"], device["watched"]), (total, False))
+
+    def test_the_certificate_can_be_downloaded(self):
+        self.start_watching()
+        file = WORK / "downloaded.cer"
+        sh(*ns("laptop"), "curl", "-sS", "-f", "-m", "5", "--resolve", f"mitm.it:80:{WEB4}",
+           "-o", str(file), "http://mitm.it/cert/cer")
+        self.assertEqual(ssl.PEM_cert_to_DER_cert(file.read_text()),
+                         ssl.PEM_cert_to_DER_cert(pathlib.Path(self.OWN_CA).read_text()))
+
+    def test_names_in_packets(self):
+        sys.path.insert(0, "/usr/lib/veilrelay")
+        import outside
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        connection = ssl.create_default_context().wrap_bio(incoming, outgoing, server_hostname="Some.test")
+        with self.assertRaises(ssl.SSLWantReadError):
+            connection.do_handshake()
+        hello = outgoing.read()
+        self.assertEqual(outside.name_in(hello), (True, "some.test"))
+        for end in (1, 5, 50, len(hello) - 1):
+            self.assertEqual(outside.name_in(hello[:end]), (False, None), end)
+        # In two records, as some programs send it.
+        body = hello[5:]
+        parts = [b"\x16\x03\x01" + len(part).to_bytes(2, "big") + part for part in (body[:30], body[30:])]
+        self.assertEqual(outside.name_in(b"".join(parts)), (True, "some.test"))
+        self.assertEqual(outside.name_in(b"GET / HTTP/1.1\r\nHost: a.test:80\r\n\r\n"), (True, "a.test"))
+        self.assertEqual(outside.name_in(b"GET / HTTP/1.1\r\n"), (False, None))
+        self.assertEqual(outside.name_in(b"SSH-2.0-x"), (True, None))
+        answer = (b"\0\1\x81\x80\0\1\0\2\0\0\0\0\1a\4test\0\0\1\0\1"
+                  b"\xc0\x0c\0\5\0\1\0\0\0\x09\0\4\1b\xc0\x0e\xc0\x24\0\1\0\1\0\0\0\x09\0\4\xc6\x12\0\x50")
+        name, answered, addresses = outside.dns(answer)
+        self.assertEqual((name, answered, [str(a) for a in addresses]), ("a.test", True, [WEB4]))
+        with self.assertRaises((ValueError, IndexError)):
+            outside.dns_name(b"\xc0\x00", 0)
+
     def test_programs_cannot_avoid_it(self):
         self.change("[egress]", '[inspect]\nenabled = true\n[egress]')
         self.start()

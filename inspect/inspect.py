@@ -6,6 +6,7 @@ through unread for a while. The program then works, and the log still shows
 where it connects and how much it sends.
 """
 
+import asyncio
 import collections
 import json
 import logging
@@ -17,6 +18,7 @@ import time
 
 from mitmproxy import ctx, http, tcp, tls
 from mitmproxy.proxy.layers.tls import parse_client_hello
+from mitmproxy.tools.web.app import RequestHandler
 
 # How long a server stays unread. Then it is tried again, for example because
 # the certificate was installed in the meantime.
@@ -31,6 +33,8 @@ LARGEST_STREAM = 1024 * 1024
 LARGEST_LOG = 300 * 1024 * 1024
 # What an entry needs in addition to its contents, roughly.
 ENTRY = 10 * 1024
+# The service that sees packets. This program has no right to.
+OUTSIDE = "/run/veilrelay-inspect-outside/socket"
 
 
 def tell_systemd(text):
@@ -39,6 +43,38 @@ def tell_systemd(text):
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
             notify.connect("\0" + address[1:] if address.startswith("@") else address)
             notify.sendall(text.encode())
+
+
+class OutsidePage(RequestHandler):
+    """What an internet provider sees, next to the log and with its password."""
+
+    FILES = {"outside": ("outside.html", "text/html"), "outside.css": ("outside.css", "text/css"),
+             "outside.js": ("outside.js", "text/javascript")}
+
+    def get(self, name):
+        file, kind = self.FILES[name]
+        self.set_header("Content-Type", f"{kind}; charset=UTF-8")
+        self.set_header("Referrer-Policy", "no-referrer")  # The address has the password.
+        self.write(pathlib.Path(__file__).with_name(file).read_bytes())
+
+
+class OutsideData(RequestHandler):
+    def initialize(self, relay):
+        self.relay = relay
+
+    async def get(self):
+        self.set_header("Cache-Control", "no-store")
+        try:
+            reader, writer = await asyncio.open_unix_connection(OUTSIDE)
+            try:
+                report = json.loads(await asyncio.wait_for(reader.read(), 5))
+            finally:
+                writer.close()
+        except (OSError, ValueError, asyncio.TimeoutError):
+            self.set_status(503)
+            self.write("veilrelay-inspect-outside does not run.")
+            return
+        self.write({**report, "relay": self.relay})
 
 
 def server_name(data):
@@ -73,6 +109,11 @@ class Inspect:
             stream_large_bodies=LARGEST_BODY,
             web_columns=["tls", "icon", "path", "method", "status", "size", "time", "comment"],
         )
+
+        ctx.master.app.add_handlers(".*", [
+            (r"/(outside(?:\.css|\.js)?)", OutsidePage),
+            (r"/outside\.json", OutsideData, {"relay": settings["relay"]}),
+        ])
 
     def running(self):
         tell_systemd("READY=1")

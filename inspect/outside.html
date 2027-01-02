@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What your internet provider sees</title>
+<link rel="stylesheet" href="outside.css">
+</head>
+<body>
+<header>
+  <h1>What your internet provider sees</h1>
+  <p><a href="./">Open the full log</a>, with what programs really send.</p>
+  <p id="state" role="status">Loading…</p>
+  <label id="choose" hidden>Device <select id="device"></select></label>
+</header>
+<main hidden>
+  <section aria-labelledby="with">
+    <h2 id="with">With Veil</h2>
+    <p>One encrypted connection to <strong id="relay">your Veil server</strong>, and nothing about where it leads.</p>
+    <dl>
+      <div><dt>Sent</dt><dd id="sent"></dd></div>
+      <div><dt>Received</dt><dd id="received"></dd></div>
+      <div><dt>Packets</dt><dd id="packets"></dd></div>
+    </dl>
+    <figure>
+      <figcaption>When, and how much</figcaption>
+      <svg id="chart" role="img" aria-label="Amount of data over time. The same numbers are in the table below."></svg>
+      <div id="tip" hidden></div>
+    </figure>
+    <details><summary>The same as a table</summary>
+      <table><thead><tr><th>Time</th><th class="n">Sent</th><th class="n">Received</th></tr></thead><tbody id="bars"></tbody></table>
+    </details>
+    <p class="note">Worked out from the device's packets. The server's own provider sees the connections below, but coming from the server.</p>
+  </section>
+  <section aria-labelledby="without">
+    <h2 id="without">Without Veil</h2>
+    <p>Every server the device contacts, when, and how much it sends. Not the contents of encrypted connections, and not which page or what you typed.</p>
+    <label>Find <input id="find" type="search" autocomplete="off" placeholder="microsoft"></label>
+    <div class="wide"><table>
+      <thead><tr><th>Server</th><th>Address</th><th>First seen</th><th>Last seen</th><th class="n">Connections</th><th class="n">Sent</th><th class="n">Received</th></tr></thead>
+      <tbody id="places"></tbody>
+    </table></div>
+    <p class="note">* The connection hides or does not say this name, but the device looked it up just before.</p>
+    <h3>Names it looked up</h3>
+    <p>Providers usually answer these themselves, so they see each one, unless the device encrypts its lookups.</p>
+    <div class="wide"><table>
+      <thead><tr><th>Name</th><th>First</th><th>Last</th><th class="n">Times</th></tr></thead>
+      <tbody id="lookups"></tbody>
+    </table></div>
+  </section>
+</main>
+<script src="outside.js"></script>
+</body>
+</html>

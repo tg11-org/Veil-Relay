@@ -50,6 +50,7 @@ Off by default. With `inspect.enabled`, the operator can send the traffic of sin
 - If mitmproxy ends for any reason, its service removes the table, and the client goes past it again.
 - mitmproxy runs as a user of its own, without rights, and the firewall keeps it from opening connections to the gateway, private networks and other clients. It checks the certificates of servers, and connections that it cannot check pass through, so that the program decides.
 - The log is only in memory. The page needs a random password and is open only to the clients in `inspect.viewers`. Service messages do not say where clients connect.
+- The page about the internet provider has a service of its own, `veilrelay-inspect-outside`, because mitmproxy is not allowed to see packets. Its only right is to read packets, and a filter in the kernel gives it only those of watched clients. It keeps names, addresses, times and sizes in memory, but no contents, and passes them to mitmproxy's page through a local socket.
 - When a client is removed, its watching ends, so that the next client with the address is not watched.
 
 ## Changes

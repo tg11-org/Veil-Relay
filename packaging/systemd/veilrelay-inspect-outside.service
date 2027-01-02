@@ -1,0 +1,44 @@
+# Started and stopped together with veilrelay-inspect. See docs/inspect.md.
+[Unit]
+Description=Veil Relay (what an internet provider sees of chosen clients)
+Documentation=https://github.com/tg11-org/Veil-Relay/blob/main/docs/inspect.md
+PartOf=veilrelay-inspect.service
+After=veilrelay-inspect.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/lib/veilrelay/outside.py ${RUNTIME_DIRECTORY}/socket
+Restart=on-failure
+RestartSec=5
+
+# Only mitmproxy's page, which has this group, can read the result.
+DynamicUser=yes
+Group=veilrelay-inspect
+RuntimeDirectory=veilrelay-inspect-outside
+RuntimeDirectoryMode=0750
+# Seeing packets needs this. It has no other rights, and no other program has it.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+MemoryMax=300M
+MemorySwapMax=0
+TasksMax=10
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_PACKET AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0007
