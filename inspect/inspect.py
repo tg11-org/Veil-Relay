@@ -122,9 +122,12 @@ class Inspect:
 
     def leave_unread(self, data, why):
         name, address = data.context.client.sni, data.context.server.address
-        host = name or (address and address[0])
-        if not host:
+        # mitmproxy itself answers for this name, with its certificate. Browsers
+        # try https first, and go on with http only if that fails.
+        if not address or name == ctx.options.onboarding_host:
             return
+        # Only this port. Without encryption, there is nothing to refuse.
+        host = f"{name or address[0]}:{address[1]}"
         now = time.monotonic()
         self.unread = {host: end for host, end in self.unread.items() if end > now}
         if host not in self.unread:
@@ -134,7 +137,7 @@ class Inspect:
         self.apply()
 
     def apply(self):
-        hosts = [rf"^{re.escape(host)}:\d+$" for host in sorted(self.unread)]
+        hosts = [rf"^{re.escape(host)}$" for host in sorted(self.unread)]
         if list(ctx.options.ignore_hosts) != hosts:
             ctx.options.update(ignore_hosts=hosts)
 
