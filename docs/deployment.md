@@ -118,12 +118,17 @@ sudo systemctl enable --now veilrelay-direct
 
 To turn it off, run `sudo systemctl disable --now veilrelay-direct`. All devices use the gateway again after about 10 seconds. Then set `enabled = false`, run `sudo veilrelay reload`, and remove the ufw rule.
 
+## Watch what a device sends
+
+Optional, and off by default. See [its own guide](inspect.md).
+
 ## What changes on the server
 
 | Change | Undone by `down` |
 | --- | --- |
 | Network interface `veilrelay0` | Yes |
 | nftables table `inet veilrelay` | Yes |
+| nftables table `inet veilrelay_inspect`, while a device is watched | Yes |
 | `/var/lib/veilrelay/places.json`, where clients were when the gateway stopped | No. The next `up` deletes it |
 | IPv4 and IPv6 forwarding turned on | Yes, if they were off before |
 | `accept_ra` from 1 to 2 on the internet interface, so that the server keeps its own IPv6 route | Yes, if it was changed |

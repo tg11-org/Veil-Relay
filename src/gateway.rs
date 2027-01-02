@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Config, check_interface_name};
 use crate::direct;
 use crate::firewall;
+use crate::inspect;
 use crate::sys;
 
 /// In /run, because a restart of the system also clears what this describes.
@@ -324,7 +325,8 @@ pub fn reload(config: &Config) -> Result<()> {
         &["syncconf", &config.interface.name, "/dev/stdin"],
         &wireguard(config, &prepared.key),
     )?;
-    firewall::apply(config, &prepared.egress)
+    firewall::apply(config, &prepared.egress)?;
+    inspect::forget_removed(config)
 }
 
 fn wireguard(config: &Config, key: &str) -> String {
@@ -357,6 +359,7 @@ pub fn down() -> Result<()> {
     for (path, value) in state.sysctls.iter().rev() {
         sys::write_sysctl(path, value)?;
     }
+    inspect::stop_watching()?;
     firewall::remove()?;
     fs::remove_file(STATE_FILE).with_context(|| format!("cannot remove {STATE_FILE}"))
 }

@@ -1,0 +1,49 @@
+# Started and stopped by "veilrelay inspect", never at boot. See docs/inspect.md.
+[Unit]
+Description=Veil Relay (watches the traffic of chosen clients)
+Documentation=https://github.com/tg11-org/Veil-Relay/blob/main/docs/inspect.md
+PartOf=veilrelay.service
+After=veilrelay.service
+
+[Service]
+# What it prints goes to the system's journal, which must not say where clients
+# connect. Therefore only errors are printed.
+Type=notify
+NotifyAccess=all
+User=veilrelay-inspect
+LoadCredential=settings:/run/veilrelay/inspect.json
+EnvironmentFile=/run/veilrelay/inspect.env
+ExecStart=/opt/veilrelay-inspect/bin/mitmweb $LISTEN --set confdir=${STATE_DIRECTORY} --set termlog_verbosity=error --scripts /usr/lib/veilrelay/inspect.py
+# If mitmproxy ends for any reason, its clients go past it again.
+ExecStopPost=+-/usr/sbin/nft delete table inet veilrelay_inspect
+# The log is only in memory, and this is the longest that it stays there.
+RuntimeMaxSec=1d
+TimeoutStopSec=10
+
+# The key with which mitmproxy signs certificates.
+StateDirectory=veilrelay-inspect
+StateDirectoryMode=0700
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=200
+LimitCORE=0
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077

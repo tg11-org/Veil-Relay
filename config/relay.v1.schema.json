@@ -20,6 +20,15 @@
         "peer_to_peer": false
       }
     },
+    "inspect": {
+      "$ref": "#/$defs/Inspect",
+      "default": {
+        "enabled": false,
+        "page_port": 7767,
+        "proxy_port": 7766,
+        "viewers": []
+      }
+    },
     "interface": {
       "$ref": "#/$defs/Interface"
     },
@@ -117,6 +126,42 @@
           "description": "Let all clients reach each other. To allow it only between some clients,\ngive those a `group` instead.",
           "type": "boolean",
           "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Inspect": {
+      "description": "Watching the traffic of single clients, for `veilrelay inspect`.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Allow `veilrelay inspect start`. Nothing is watched before that.",
+          "type": "boolean",
+          "default": false
+        },
+        "page_port": {
+          "description": "TCP port of the page with the log.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 7767,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "proxy_port": {
+          "description": "TCP port of mitmproxy on the gateway's tunnel addresses.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 7766,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "viewers": {
+          "description": "Names of the clients that can open the page with the log, if they know\nits password. Without any, only the gateway itself can.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false

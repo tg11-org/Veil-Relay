@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Stands in for systemctl, because the test container has no systemd.
+
+Runs the service veilrelay-inspect from its real unit file, without the sandbox:
+only the settings that the service needs to work are applied here.
+"""
+
+import os
+import pathlib
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+UNIT = pathlib.Path("/usr/lib/systemd/system/veilrelay-inspect.service")
+PID = pathlib.Path("/work/inspect.pid")
+STATE = pathlib.Path("/var/lib/veilrelay-inspect")
+RUN = pathlib.Path("/work/inspect")
+
+
+def setting(name):
+    lines = UNIT.read_text().splitlines()
+    return next(line.split("=", 1)[1] for line in lines if line.startswith(name + "="))
+
+
+def running():
+    try:
+        pid = int(PID.read_text())
+        return pid if pathlib.Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z" else None
+    except (OSError, ValueError):
+        return None
+
+
+def start():
+    user = setting("User")
+    name, source = setting("LoadCredential").split(":")
+    for folder in (STATE, RUN):
+        folder.mkdir(exist_ok=True)
+        subprocess.run(["chown", user, folder], check=True)
+    listen = pathlib.Path(setting("EnvironmentFile")).read_text().strip().removeprefix("LISTEN=")
+    credential = RUN / name
+    credential.write_bytes(pathlib.Path(source).read_bytes())
+    subprocess.run(["chown", user, credential], check=True)
+    notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    path = RUN / "notify"
+    path.unlink(missing_ok=True)
+    notify.bind(str(path))
+    path.chmod(0o666)
+    notify.settimeout(0.2)
+    command = shlex.split(setting("ExecStart").replace("${STATE_DIRECTORY}", str(STATE))
+                          .replace("$LISTEN", listen))
+    with open("/work/inspect.log", "w") as log:
+        process = subprocess.Popen(
+            ["setpriv", f"--reuid={user}", f"--regid={user}", "--clear-groups", *command,
+             # The certificate authority of the test's internet.
+             "--set", "ssl_verify_upstream_trusted_ca=/work/real/ca.pem"],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+            env={"PATH": os.environ["PATH"], "HOME": "/", "NOTIFY_SOCKET": str(path),
+                 "CREDENTIALS_DIRECTORY": str(RUN)})
+    PID.write_text(str(process.pid))
+    for _ in range(100):
+        try:
+            return notify.recv(99) != b"READY=1"
+        except TimeoutError:
+            if process.poll() is not None:
+                break
+    print(pathlib.Path("/work/inspect.log").read_text(), file=sys.stderr)
+    stop()
+    return 1
+
+
+def stop():
+    pid = running()
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        while running():
+            time.sleep(0.05)
+    subprocess.run(shlex.split(setting("ExecStopPost").lstrip("+-")), check=False,
+                   stderr=subprocess.DEVNULL)
+    return 0
+
+
+action = sys.argv[1]
+assert sys.argv[-1] == UNIT.name, sys.argv
+sys.exit({"start": start, "stop": stop, "is-active": lambda: not running()}[action]())

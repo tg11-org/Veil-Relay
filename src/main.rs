@@ -11,6 +11,7 @@ mod direct;
 mod firewall;
 mod gateway;
 mod host;
+mod inspect;
 mod names;
 mod peers;
 mod sys;
@@ -74,6 +75,9 @@ enum Command {
         #[arg(long, default_value_t = 2.0)]
         interval: f64,
     },
+    /// Watch the traffic of single clients with mitmproxy. Off by default
+    #[command(subcommand)]
+    Inspect(InspectCommand),
     /// Create the private key file and print the public key
     Genkey,
     /// Show version information
@@ -121,6 +125,25 @@ enum GroupCommand {
     Rename { old: String, new: String },
     /// Remove a group. Its clients stay on the gateway, but can no longer reach each other
     Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum InspectCommand {
+    /// Watch a client for a limited time, and print the address of the log
+    Start {
+        name: String,
+        /// How long. The log stays until "stop", and at most a day
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=1440))]
+        minutes: u32,
+    },
+    /// Stop watching, and delete the log
+    Stop {
+        /// Only stop watching
+        #[arg(long)]
+        keep_log: bool,
+    },
+    /// Show who is watched, and the address of the log
+    Status,
 }
 
 struct Report {
@@ -209,6 +232,7 @@ fn execute(cli: &Cli) -> Result<Report> {
             gateway::require_root()?;
             match direct::serve(&cli.config, interval)? {}
         }
+        Command::Inspect(ref command) => inspect(cli, command)?,
         Command::Genkey => {
             let file = Config::load(&cli.config)?.interface.private_key_file;
             let public = sys::generate_key(&file)?;
@@ -245,6 +269,55 @@ fn publish_names(config: &Config, report: &mut Report) {
         eprintln!("veilrelay: warning: {warning}");
         report.data["warning"] = json!(warning);
     }
+}
+
+fn inspect(cli: &Cli, command: &InspectCommand) -> Result<Report> {
+    let _lock = lock(&cli.config)?;
+    let status = match command {
+        InspectCommand::Start { name, minutes } => {
+            inspect::start(&Config::load(&cli.config)?, name, *minutes)?
+        }
+        InspectCommand::Stop { keep_log } => {
+            // Stopping has to work with a broken configuration too.
+            inspect::stop(*keep_log)?;
+            return Ok(Report {
+                exit: 0,
+                text: if *keep_log {
+                    "nobody is watched; \"veilrelay inspect stop\" deletes the log".into()
+                } else {
+                    "nobody is watched, and the log is deleted".into()
+                },
+                data: json!({ "watched": [] }),
+            });
+        }
+        InspectCommand::Status => inspect::status(&Config::load(&cli.config)?)?,
+    };
+    let mut text = String::new();
+    for watched in &status.watched {
+        let minutes = watched.seconds_left.div_ceil(60);
+        text.push_str(&format!(
+            "watching {} for {minutes} minutes\n",
+            watched.name
+        ));
+    }
+    if status.watched.is_empty() {
+        text.push_str("nobody is watched\n");
+    }
+    if let Some(page) = &status.page {
+        let viewers = match status.viewers.as_slice() {
+            [] => "nobody through the tunnel, see docs/inspect.md".to_owned(),
+            names => names.join(", "),
+        };
+        text.push_str(&format!(
+            "log: {page}\nwho can open it: {viewers}\n\
+             It can contain passwords. Keep the address to yourself."
+        ));
+    }
+    Ok(Report {
+        exit: 0,
+        text,
+        data: serde_json::to_value(&status)?,
+    })
 }
 
 fn status(cli: &Cli) -> Result<Report> {
