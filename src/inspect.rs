@@ -207,8 +207,9 @@ fn write_settings(config: &Config) -> Result<()> {
     let modes: Vec<String> = addresses
         .iter()
         .map(|address| {
-            let place = SocketAddr::new(*address, config.inspect.proxy_port);
-            format!("--mode=transparent@{place}")
+            // mitmproxy splits this at the last colon, and would take brackets
+            // around an IPv6 address as a part of it.
+            format!("--mode=transparent@{address}:{}", config.inspect.proxy_port)
         })
         .collect();
     let environment = format!("LISTEN={}\n", modes.join(" "));

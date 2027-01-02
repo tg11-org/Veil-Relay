@@ -48,7 +48,7 @@ def start():
     path.unlink(missing_ok=True)
     notify.bind(str(path))
     path.chmod(0o666)
-    notify.settimeout(60)
+    notify.settimeout(0.2)
     command = shlex.split(setting("ExecStart").replace("${STATE_DIRECTORY}", str(STATE))
                           .replace("$LISTEN", listen))
     with open("/work/inspect.log", "w") as log:
@@ -60,7 +60,15 @@ def start():
             env={"PATH": os.environ["PATH"], "HOME": "/", "NOTIFY_SOCKET": str(path),
                  "CREDENTIALS_DIRECTORY": str(RUN)})
     PID.write_text(str(process.pid))
-    return notify.recv(99) != b"READY=1"
+    for _ in range(100):
+        try:
+            return notify.recv(99) != b"READY=1"
+        except TimeoutError:
+            if process.poll() is not None:
+                break
+    print(pathlib.Path("/work/inspect.log").read_text(), file=sys.stderr)
+    stop()
+    return 1
 
 
 def stop():
