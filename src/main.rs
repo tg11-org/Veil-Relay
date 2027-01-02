@@ -309,8 +309,10 @@ fn inspect(cli: &Cli, command: &InspectCommand) -> Result<Report> {
             names => names.join(", "),
         };
         text.push_str(&format!(
-            "log: {page}\nwho can open it: {viewers}\n\
-             It can contain passwords. Keep the address to yourself."
+            "log: {page}\nwhat an internet provider sees: {}\n\
+             who can open them: {viewers}\n\
+             The log can contain passwords. Keep the addresses to yourself.",
+            status.outside_page.as_deref().unwrap_or_default()
         ));
     }
     Ok(Report {

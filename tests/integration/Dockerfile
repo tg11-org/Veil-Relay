@@ -15,8 +15,8 @@ RUN apt-get update \
 RUN python3 -m venv /opt/veilrelay-inspect \
  && /opt/veilrelay-inspect/bin/pip install --no-cache-dir mitmproxy==12.3.2 \
  && useradd --system --no-create-home --shell /usr/sbin/nologin veilrelay-inspect
-COPY inspect/inspect.py /usr/lib/veilrelay/
-COPY packaging/systemd/veilrelay-inspect.service /usr/lib/systemd/system/
+COPY inspect /usr/lib/veilrelay/
+COPY packaging/systemd/veilrelay-inspect*.service /usr/lib/systemd/system/
 COPY tests/integration/systemctl /usr/local/bin/
 COPY --from=build /src/target/release/veilrelay /usr/bin/
 ENV VEIL_TEST_CONTAINER=1

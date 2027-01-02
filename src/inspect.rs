@@ -9,6 +9,8 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, chown};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -25,6 +27,9 @@ const SERVICE: &str = "veilrelay-inspect.service";
 const USER: &str = "veilrelay-inspect";
 /// Given to the service as a systemd credential, because it has the password.
 const SETTINGS_FILE: &str = "/run/veilrelay/inspect.json";
+/// Tells veilrelay-inspect-outside whom it may look at. Not in /run/veilrelay,
+/// because only root can read that.
+const WATCHED_FILE: &str = "/run/veilrelay-watched.json";
 /// Where mitmproxy listens, for its command line.
 const ENVIRONMENT_FILE: &str = "/run/veilrelay/inspect.env";
 
@@ -41,7 +46,9 @@ pub struct Status {
     pub watched: Vec<Watched>,
     /// Opens the log. Contains its password.
     pub page: Option<String>,
-    /// Clients that can open the page.
+    /// Shows what an internet provider sees. Contains the password too.
+    pub outside_page: Option<String>,
+    /// Clients that can open the pages.
     pub viewers: Vec<String>,
 }
 
@@ -176,7 +183,48 @@ pub fn forget_removed(config: &Config) -> Result<()> {
     if script.is_empty() {
         return Ok(());
     }
-    load(&script)
+    load(&script)?;
+    publish_watched(config)
+}
+
+/// Writes down who is watched, and until when.
+fn publish_watched(config: &Config) -> Result<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let found = watched_addresses()?;
+    let devices: Vec<Value> = config
+        .peers
+        .iter()
+        .flat_map(|peer| addresses(peer).map(move |address| (peer, address)))
+        .filter_map(|(peer, address)| {
+            let (_, left) = found.iter().find(|(watched, _)| *watched == address)?;
+            Some(json!({ "name": peer.name, "address": address, "until": now + left }))
+        })
+        .collect();
+    let group = sys::run("id", &["-g", USER])?;
+    let text = json!({ "interface": config.interface.name, "devices": devices }).to_string();
+    let staged = format!("{WATCHED_FILE}.new");
+    let _ = fs::remove_file(&staged);
+    write_private(&staged, &text)?;
+    let publish = || -> Result<()> {
+        chown(&staged, None, Some(group.trim().parse()?))?;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o640))?;
+        fs::rename(&staged, WATCHED_FILE)?;
+        Ok(())
+    };
+    publish().with_context(|| format!("cannot write {WATCHED_FILE}"))
+}
+
+/// Creates a file that only root can read.
+fn write_private(path: &str, text: &str) -> Result<()> {
+    let save = || -> std::io::Result<()> {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?
+            .write_all(text.as_bytes())
+    };
+    save().with_context(|| format!("cannot write {path}"))
 }
 
 /// Sends the traffic of all clients past mitmproxy again.
@@ -189,7 +237,6 @@ fn service_runs() -> bool {
 }
 
 fn write_settings(config: &Config) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     let mut random = [0; 24];
     fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
     let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -203,6 +250,7 @@ fn write_settings(config: &Config) -> Result<()> {
         "address": addresses[0],
         "page_port": config.inspect.page_port,
         "password": password,
+        "relay": config.interface.public_endpoint,
     });
     let modes: Vec<String> = addresses
         .iter()
@@ -218,21 +266,13 @@ fn write_settings(config: &Config) -> Result<()> {
         (ENVIRONMENT_FILE, environment),
     ] {
         let _ = fs::remove_file(path);
-        let save = || -> std::io::Result<()> {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)?
-                .write_all(text.as_bytes())
-        };
-        save().with_context(|| format!("cannot write {path}"))?;
+        write_private(path, &text)?;
     }
     Ok(())
 }
 
 fn remove_settings() {
-    for path in [SETTINGS_FILE, ENVIRONMENT_FILE] {
+    for path in [SETTINGS_FILE, ENVIRONMENT_FILE, WATCHED_FILE] {
         let _ = fs::remove_file(path);
     }
 }
@@ -264,6 +304,7 @@ pub fn start(config: &Config, name: &str, minutes: u32) -> Result<Status> {
         stop_watching()?;
         load(&rules(config, user))?;
         write_settings(config)?;
+        publish_watched(config)?;
         // Waits until mitmproxy accepts connections.
         if let Err(error) = sys::run("systemctl", &["start", SERVICE]) {
             let _ = stop_watching();
@@ -275,6 +316,7 @@ pub fn start(config: &Config, name: &str, minutes: u32) -> Result<Status> {
         }
     }
     load(&(rules(config, user) + &watch(&addresses, u64::from(minutes) * 60)))?;
+    publish_watched(config)?;
     status(config)
 }
 
@@ -283,6 +325,7 @@ pub fn stop(keep_log: bool) -> Result<()> {
     gateway::require_root()?;
     if keep_log && service_runs() {
         // The rules stay, because they also limit mitmproxy itself.
+        let _ = fs::remove_file(WATCHED_FILE);
         return load(&format!(
             "table inet {TABLE}\n\
              flush set inet {TABLE} watched4\n\
@@ -316,12 +359,13 @@ pub fn status(config: &Config) -> Result<Status> {
     Ok(Status {
         running,
         watched: watched.collect(),
-        page: running.then(page).transpose()?,
+        page: running.then(|| page("")).transpose()?,
+        outside_page: running.then(|| page("outside")).transpose()?,
         viewers: viewers(config).map(|peer| peer.name.clone()).collect(),
     })
 }
 
-fn page() -> Result<String> {
+fn page(path: &str) -> Result<String> {
     let text = fs::read_to_string(SETTINGS_FILE)
         .with_context(|| format!("cannot read {SETTINGS_FILE}"))?;
     let settings: Value = serde_json::from_str(&text)?;
@@ -329,7 +373,7 @@ fn page() -> Result<String> {
     let port = settings["page_port"].as_u64().unwrap_or_default();
     let place = SocketAddr::new(host, u16::try_from(port)?);
     let password = settings["password"].as_str().unwrap_or_default();
-    Ok(format!("http://{place}/?token={password}"))
+    Ok(format!("http://{place}/{path}?token={password}"))
 }
 
 /// A viewer that was removed is no error, because the website can remove

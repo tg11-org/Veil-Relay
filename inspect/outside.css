@@ -1,0 +1,30 @@
+:root { color-scheme: light dark; --page: #f9f9f9; --surface: #fff; --ink: #191919; --soft: #666; --line: #e2e2e2; --bar: #257de0; }
+@media (prefers-color-scheme: dark) { :root { --page: #0b0b0b; --surface: #191919; --ink: #efefef; --soft: #9c9c9c; --line: #383838; --bar: #338ced; } }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 70rem; padding: 1.5rem 1rem; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+h1 { font-size: 1.5rem; margin: 0; }
+h2 { font-size: 1.2rem; margin: 0; }
+h3 { font-size: 1rem; margin: 1.5rem 0 0; }
+p { margin: .4rem 0; max-width: 46rem; }
+a { color: var(--bar); }
+section { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 1rem; margin-top: 1rem; }
+.note, #state, dt, figcaption, th { color: var(--soft); font-size: .875rem; }
+dl { display: flex; flex-wrap: wrap; gap: .5rem 2.5rem; margin: 1rem 0; }
+dd { margin: 0; font-size: 1.5rem; font-weight: 600; }
+figure { margin: 0; position: relative; }
+svg { display: block; width: 100%; height: 130px; }
+svg .bar { fill: var(--bar); }
+svg .hit { fill: transparent; }
+svg .hit:hover + .bar, svg .hit:focus + .bar { opacity: .7; }
+svg .hit:focus { outline: none; }
+svg line { stroke: var(--line); }
+svg text { fill: var(--soft); font-size: 12px; }
+#tip { position: absolute; top: 0; padding: .3rem .6rem; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; font-size: .875rem; pointer-events: none; white-space: nowrap; }
+.wide { overflow-x: auto; max-height: 32rem; overflow-y: auto; margin-top: .6rem; }
+table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+th, td { text-align: left; padding: .35rem .75rem .35rem 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td:first-child { white-space: normal; overflow-wrap: anywhere; min-width: 12rem; }
+.n { text-align: right; font-variant-numeric: tabular-nums; }
+thead th { position: sticky; top: 0; background: var(--surface); }
+input, select { font: inherit; padding: .3rem .5rem; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 6px; }
+details { margin-top: .5rem; }

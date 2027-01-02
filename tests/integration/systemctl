@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Stands in for systemctl, because the test container has no systemd.
 
-Runs the service veilrelay-inspect from its real unit file, without the sandbox:
-only the settings that the service needs to work are applied here.
+Runs the service veilrelay-inspect, and the one that it wants, from their real
+unit files, without the sandbox: only the settings that the services need to
+work are applied here.
 """
 
 import os
@@ -15,19 +16,21 @@ import sys
 import time
 
 UNIT = pathlib.Path("/usr/lib/systemd/system/veilrelay-inspect.service")
+OUTSIDE = UNIT.with_name("veilrelay-inspect-outside.service")
 PID = pathlib.Path("/work/inspect.pid")
+OUTSIDE_PID = pathlib.Path("/work/outside.pid")
 STATE = pathlib.Path("/var/lib/veilrelay-inspect")
 RUN = pathlib.Path("/work/inspect")
 
 
-def setting(name):
-    lines = UNIT.read_text().splitlines()
+def setting(name, unit=UNIT):
+    lines = unit.read_text().splitlines()
     return next(line.split("=", 1)[1] for line in lines if line.startswith(name + "="))
 
 
-def running():
+def running(file=PID):
     try:
-        pid = int(PID.read_text())
+        pid = int(file.read_text())
         return pid if pathlib.Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z" else None
     except (OSError, ValueError):
         return None
@@ -62,7 +65,9 @@ def start():
     PID.write_text(str(process.pid))
     for _ in range(100):
         try:
-            return notify.recv(99) != b"READY=1"
+            if notify.recv(99) == b"READY=1":
+                start_outside()
+                return 0
         except TimeoutError:
             if process.poll() is not None:
                 break
@@ -71,12 +76,29 @@ def start():
     return 1
 
 
+def start_outside():
+    folder = pathlib.Path("/run") / setting("RuntimeDirectory", OUTSIDE)
+    group, right = setting("Group", OUTSIDE), setting("AmbientCapabilities", OUTSIDE)
+    folder.mkdir(exist_ok=True)
+    subprocess.run(["chown", f"nobody:{group}", folder], check=True)
+    folder.chmod(0o750)
+    rights = "-all,+" + right.removeprefix("CAP_").lower()
+    command = shlex.split(setting("ExecStart", OUTSIDE).replace("${RUNTIME_DIRECTORY}", str(folder)))
+    with open("/work/outside.log", "w") as log:
+        process = subprocess.Popen(
+            ["setpriv", "--reuid=nobody", f"--regid={group}", "--clear-groups", f"--inh-caps={rights}",
+             f"--ambient-caps={rights}", f"--bounding-set={rights}", *command],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    OUTSIDE_PID.write_text(str(process.pid))
+
+
 def stop():
-    pid = running()
-    if pid:
-        os.kill(pid, signal.SIGTERM)
-        while running():
-            time.sleep(0.05)
+    for file in (OUTSIDE_PID, PID):
+        pid = running(file)
+        if pid:
+            os.kill(pid, signal.SIGTERM)
+            while running(file):
+                time.sleep(0.05)
     subprocess.run(shlex.split(setting("ExecStopPost").lstrip("+-")), check=False,
                    stderr=subprocess.DEVNULL)
     return 0
