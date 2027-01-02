@@ -28,6 +28,8 @@ pub struct Config {
     pub names: Names,
     #[serde(default)]
     pub direct: Direct,
+    #[serde(default)]
+    pub inspect: Inspect,
     /// Clients that may connect. Every other client is ignored.
     #[serde(default, rename = "peer")]
     pub peers: Vec<Peer>,
@@ -150,6 +152,32 @@ impl Default for Direct {
     }
 }
 
+/// Watching the traffic of single clients, for `veilrelay inspect`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Inspect {
+    /// Allow `veilrelay inspect start`. Nothing is watched before that.
+    pub enabled: bool,
+    /// Names of the clients that can open the page with the log, if they know
+    /// its password. Without any, only the gateway itself can.
+    pub viewers: Vec<String>,
+    /// TCP port of mitmproxy on the gateway's tunnel addresses.
+    pub proxy_port: u16,
+    /// TCP port of the page with the log.
+    pub page_port: u16,
+}
+
+impl Default for Inspect {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            viewers: Vec::new(),
+            proxy_port: 7766,
+            page_port: 7767,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Peer {
@@ -227,6 +255,17 @@ impl Config {
             "services contains port 0"
         );
         ensure!(self.direct.port != 0, "direct.port is 0");
+        let (proxy, page) = (self.inspect.proxy_port, self.inspect.page_port);
+        for port in [proxy, page] {
+            // An open port for all clients would open the log to all of them.
+            ensure!(
+                port != 0
+                    && proxy != page
+                    && !self.services.tcp.contains(&port)
+                    && self.direct.port != port,
+                "inspect.proxy_port and inspect.page_port need ports that nothing else uses"
+            );
+        }
         ensure!(
             interface.private_key_file.is_absolute(),
             "interface.private_key_file must be an absolute path"
@@ -411,6 +450,9 @@ mod tests {
         assert!(error_after("max_peers = 64", "max_peers = 1").contains("max_peers"));
         assert!(error_after("max_peers", "max_peer").contains("max_peer"));
         assert!(error_after("\"veilrelay0\"", "\"x;reboot\"").contains("interface name"));
+        for ports in ["tcp = [53, 7767]", "tcp = [7766]"] {
+            assert!(error_after("tcp = [53]", ports).contains("nothing else uses"));
+        }
     }
 
     #[test]

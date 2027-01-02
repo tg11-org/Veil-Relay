@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use anyhow::{Context, Result};
 
 use crate::config::Config;
+use crate::inspect;
 use crate::sys;
 
 pub const TABLE: &str = "veilrelay";
@@ -19,11 +20,11 @@ pub const TABLE: &str = "veilrelay";
 const APPROVED_MARK: u32 = 0x1000;
 
 /// Addresses that are not on the public internet (RFC 6890).
-const PRIVATE_V4: &str = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, \
+pub const PRIVATE_V4: &str = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, \
                           172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }";
-const PRIVATE_V6: &str = "{ ::/96, fc00::/7, fe80::/10, ff00::/8 }";
+pub const PRIVATE_V6: &str = "{ ::/96, fc00::/7, fe80::/10, ff00::/8 }";
 
-fn family(v4: bool) -> &'static str {
+pub fn family(v4: bool) -> &'static str {
     if v4 { "ip" } else { "ip6" }
 }
 
@@ -79,6 +80,23 @@ pub fn render(config: &Config, egress: &BTreeSet<String>) -> Result<String> {
                 out,
                 "    {protocol} dport {{ {} }} accept",
                 ports.join(", ")
+            )?;
+        }
+    }
+    if config.inspect.enabled {
+        // Only connections that were sent there, never ones to the port itself.
+        writeln!(
+            out,
+            "    tcp dport {} ct status dnat accept",
+            config.inspect.proxy_port
+        )?;
+        for network in inspect::viewers(config).flat_map(|peer| &peer.allowed_ips) {
+            writeln!(
+                out,
+                "    {} saddr {} tcp dport {} accept",
+                family(network.addr().is_ipv4()),
+                network.trunc(),
+                config.inspect.page_port
             )?;
         }
     }

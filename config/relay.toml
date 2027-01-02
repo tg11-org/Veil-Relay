@@ -38,6 +38,15 @@ max_peers = 64
 enabled = false
 port = 7765
 
+[inspect]
+# true allows "veilrelay inspect start", which shows you everything that one
+# client sends, for a limited time. Needs mitmproxy, see docs/inspect.md.
+enabled = false
+# The clients that can open the log.
+# viewers = ["my-pc"]
+proxy_port = 7766
+page_port = 7767
+
 # Example keys. Replace them with your clients' public keys.
 [[peer]]
 name = "laptop"

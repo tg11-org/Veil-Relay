@@ -1,0 +1,166 @@
+"""The part of "veilrelay inspect" that runs inside mitmproxy.
+
+It applies the settings from Relay, and it handles programs that do not accept
+mitmproxy's certificate: after a failed attempt, connections to that server pass
+through unread for a while. The program then works, and the log still shows
+where it connects and how much it sends.
+"""
+
+import collections
+import json
+import logging
+import os
+import pathlib
+import re
+import socket
+import time
+
+from mitmproxy import ctx, http, tcp, tls
+from mitmproxy.proxy.layers.tls import parse_client_hello
+
+# How long a server stays unread. Then it is tried again, for example because
+# the certificate was installed in the meantime.
+UNREAD_SECONDS = 600
+# What a program says when it does not accept a certificate. Some only close
+# the connection, which also happens for other reasons, so that has to repeat.
+REFUSALS = ("unknown ca", "bad certificate", "certificate unknown")
+# Larger contents pass through, and only their size is in the log.
+LARGEST_BODY = "1m"
+LARGEST_STREAM = 1024 * 1024
+# The log is in memory. Beyond this, the oldest entries are deleted.
+LARGEST_LOG = 300 * 1024 * 1024
+# What an entry needs in addition to its contents, roughly.
+ENTRY = 10 * 1024
+
+
+def tell_systemd(text):
+    address = os.environ.get("NOTIFY_SOCKET")
+    if address:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+            notify.connect("\0" + address[1:] if address.startswith("@") else address)
+            notify.sendall(text.encode())
+
+
+def server_name(data):
+    """Which server an encrypted connection asks for. None without encryption."""
+    if data[:2] != b"\x16\x03":
+        return None
+    try:
+        hello = parse_client_hello(data)
+    except ValueError:
+        hello = None
+    return hello and hello.sni or "No server name"
+
+
+class Inspect:
+    def __init__(self):
+        self.unread = {}
+        self.closed = collections.Counter()
+        self.sizes = collections.OrderedDict()
+        self.total = 0
+
+    def load(self, loader):
+        path = pathlib.Path(os.environ["CREDENTIALS_DIRECTORY"], "settings")
+        settings = json.loads(path.read_text())
+        # Not where the proxy listens: a script is too late for that, and the
+        # proxy would listen on all addresses first.
+        ctx.options.update(
+            web_host=settings["address"],
+            web_port=settings["page_port"],
+            web_password=settings["password"],
+            web_open_browser=False,
+            show_ignored_hosts=True,
+            stream_large_bodies=LARGEST_BODY,
+            web_columns=["tls", "icon", "path", "method", "status", "size", "time", "comment"],
+        )
+
+    def running(self):
+        tell_systemd("READY=1")
+
+    # ----------------------------------------- programs that refuse to be read
+
+    def leave_unread(self, data, why):
+        name, address = data.context.client.sni, data.context.server.address
+        host = name or (address and address[0])
+        if not host:
+            return
+        now = time.monotonic()
+        self.unread = {host: end for host, end in self.unread.items() if end > now}
+        if host not in self.unread:
+            logging.warning("%s: %s. Its connections pass through unread for %d minutes.",
+                            host, why, UNREAD_SECONDS // 60)
+        self.unread[host] = now + UNREAD_SECONDS
+        self.apply()
+
+    def apply(self):
+        hosts = [rf"^{re.escape(host)}:\d+$" for host in sorted(self.unread)]
+        if list(ctx.options.ignore_hosts) != hosts:
+            ctx.options.update(ignore_hosts=hosts)
+
+    def client_connected(self, _client):
+        now = time.monotonic()
+        if any(end <= now for end in self.unread.values()):
+            self.unread = {host: end for host, end in self.unread.items() if end > now}
+            self.closed.clear()
+            self.apply()
+
+    def tls_failed_client(self, data: tls.TlsData):
+        error = data.conn.error or ""
+        host = data.context.client.sni or data.context.server.address
+        self.closed[host] += 1
+        if any(text in error for text in REFUSALS) or self.closed[host] > 1:
+            self.leave_unread(data, "the program does not accept mitmproxy's certificate")
+
+    def tls_failed_server(self, data: tls.TlsData):
+        # The program decides itself whether it trusts the server. mitmproxy
+        # must neither hide a wrong certificate nor break a private one.
+        self.leave_unread(data, "mitmproxy does not trust the server's certificate")
+
+    # ------------------------------------------------------ size of the log
+
+    def keep(self, flow, size):
+        self.total += size + ENTRY - self.sizes.pop(flow.id, (None, 0))[1]
+        self.sizes[flow.id] = (flow, size + ENTRY)
+        old = []
+        while self.total > LARGEST_LOG and len(self.sizes) > 1:
+            _, (oldest, size) = self.sizes.popitem(last=False)
+            self.total -= size
+            old.append(oldest)
+        if old:
+            ctx.master.commands.call("view.flows.remove", old)
+
+    def response(self, flow: http.HTTPFlow):
+        self.keep(flow, sum(len(part.raw_content or b"") for part in (flow.request, flow.response)))
+
+    def error(self, flow: http.HTTPFlow):
+        self.keep(flow, len(flow.request.raw_content or b""))
+
+    def websocket_message(self, flow: http.HTTPFlow):
+        messages = flow.websocket.messages
+        size = flow.metadata.get("veil_size", 0) + len(messages[-1].content)
+        if size > LARGEST_STREAM:
+            size = len(messages[-1].content)
+            del messages[:-1]
+            flow.comment = "Only the newest messages are kept."
+        flow.metadata["veil_size"] = size
+        self.keep(flow, size)
+
+    def tcp_message(self, flow: tcp.TCPFlow):
+        """Encrypted contents are useless, so only their size stays."""
+        message = flow.messages[-1]
+        if "veil" not in flow.metadata:
+            flow.metadata["veil"] = {"sent": 0, "received": 0, "kept": 0,
+                                     "server": server_name(message.content)}
+        state = flow.metadata["veil"]
+        state["sent" if message.from_client else "received"] += len(message.content)
+        state["kept"] += len(message.content)
+        unread = state["server"] is not None
+        if unread or state["kept"] > LARGEST_STREAM:
+            del flow.messages[:-1]
+            state["kept"] = len(message.content)
+            what = f"{state['server']} (encrypted, unread)" if unread else "Only the newest part is kept"
+            flow.comment = f"{what}: {state['sent']} bytes sent, {state['received']} bytes received"
+        self.keep(flow, state["kept"])
+
+
+addons = [Inspect()]

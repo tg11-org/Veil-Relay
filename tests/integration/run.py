@@ -17,12 +17,14 @@ import os
 import pathlib
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WORK = pathlib.Path("/work")
 CONFIG = WORK / "relay.toml"
@@ -85,10 +87,52 @@ def helper_web(*ports):
             _, client = server.recvfrom(99)
             server.sendto(client[0].removeprefix("::ffff:").encode(), client)
     for port in ports:
-        threading.Thread(target=tcp, args=(int(port),)).start()
+        if port.startswith("udp:"):
+            port = port.removeprefix("udp:")
+        else:
+            threading.Thread(target=tcp, args=(int(port),)).start()
         own = sh("ip", "address", "show", "dev", "lo").stdout
         for address in (f"::ffff:{WEB4}", WEB6) if WEB4 in own else ("::",):
             threading.Thread(target=udp, args=(int(port), address)).start()
+
+
+def helper_sites():
+    """telemetry.test, with a certificate that everybody trusts, private.test, with one that only
+    its own program trusts, and a site without encryption."""
+    class Site(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"thank you")
+
+        def log_message(self, *_):
+            pass
+
+    class Server(ThreadingHTTPServer):
+        def handle_error(self, *_):
+            pass  # mitmproxy closes connections that no program uses.
+
+    for port, name in ((443, "real"), (8443, "private"), (8080, None)):
+        server = Server((WEB4, port), Site)
+        if name:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(WORK / name / "site.pem", WORK / name / "site.key")
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever).start()
+
+
+def certificates(name, host):
+    folder = WORK / name
+    folder.mkdir(exist_ok=True)
+    sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "9",
+       "-subj", f"/CN={name} authority", "-addext", "keyUsage=critical,keyCertSign",
+       "-keyout", f"{folder}/ca.key", "-out", f"{folder}/ca.pem")
+    sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "9",
+       "-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}",
+       "-addext", "basicConstraints=critical,CA:FALSE",
+       "-CA", f"{folder}/ca.pem", "-CAkey", f"{folder}/ca.key",
+       "-keyout", f"{folder}/site.key", "-out", f"{folder}/site.pem")
 
 
 def start_web(namespace, *ports):
@@ -162,7 +206,11 @@ def setup():
         sh("ip", "-n", name, "-6", "route", "add", "default", "dev", "wg0")
     wait_for(lambda: not any(sh("ip", "-n", name, "address", "show", "tentative").stdout
                              for name in ("gateway", "isp", "lan")), "IPv6 addresses")
-    start_web("isp", 80)
+    start_web("isp", 80, "udp:443")
+    WORK.chmod(0o755)
+    certificates("real", "telemetry.test")
+    certificates("private", "private.test")
+    subprocess.Popen([*ns("isp"), sys.executable, __file__, "--helper", "sites"])
     start_web("lan", 80)
     start_web("gateway", 22, 53)
     for name in CLIENTS:
@@ -752,6 +800,160 @@ class Management(RelayTest):
         self.assertEqual((code, data["state"]), (1, "damaged"))
         self.assertEqual(relay("reload")[0], 0)
         self.assertEqual(relay("status")[1]["state"], "running")
+
+
+class Inspect(RelayTest):
+    """The traffic of the laptop is watched, and the phone can open the log."""
+
+    OWN_CA = "/var/lib/veilrelay-inspect/mitmproxy-ca-cert.pem"
+
+    def start_watching(self):
+        self.start(("[egress]", '[inspect]\nenabled = true\nviewers = ["phone"]\n[egress]'))
+        code, data = relay("inspect", "start", "laptop", "--minutes", "5")
+        self.addCleanup(lambda: relay("inspect", "stop"))
+        self.assertEqual(code, 0, data)
+        self.assertEqual([w["name"] for w in data["watched"]], ["laptop"])
+        self.assertGreater(data["watched"][0]["seconds_left"], 290)
+        self.page = data["page"]
+        return data
+
+    def send(self, client, ca, host="telemetry.test", port=443, scheme="https"):
+        """Whether a program gets an answer, if it trusts only this authority."""
+        result = sh(*ns(client), "curl", "-sS", "-m", "5", "--cacert", str(ca), "--data", "secret-data",
+                    "--resolve", f"{host}:{port}:{WEB4}", f"{scheme}://{host}:{port}/collect",
+                    check=False)
+        return result.stdout == "thank you"
+
+    def log(self, client="phone", page=None):
+        page = page or self.page
+        reply = sh(*ns(client), "curl", "-sS", "-m", "2", "-w", "\n%{http_code}",
+                   page.replace("/?", "/flows?"), check=False).stdout
+        text, _, code = reply.rpartition("\n")
+        return json.loads(text) if code == "200" else code
+
+    def test_reads_only_the_chosen_client(self):
+        self.start_watching()
+        self.assertTrue(self.send("laptop", self.OWN_CA))
+        self.assertTrue(self.send("laptop", self.OWN_CA, port=8080, scheme="http"))
+        self.assertTrue(self.send("phone", WORK / "real/ca.pem"), "must not be intercepted")
+        flows = self.log()
+        self.assertEqual([(f["request"]["pretty_host"], f["request"]["path"], f["request"]["port"])
+                          for f in flows],
+                         [("telemetry.test", "/collect", 443), ("telemetry.test", "/collect", 8080)])
+        base, token = self.page.split("/?")
+        body = sh(*ns("phone"), "curl", "-sS",
+                  f"{base}/flows/{flows[0]['id']}/request/content.data?{token}").stdout
+        self.assertEqual(body, "secret-data")
+        # Connections that nothing but the watching affects.
+        self.assertEqual(seen_as("laptop", WEB4), PUBLIC4)
+        self.assertEqual(seen_as("laptop", WEB6), PUBLIC6)
+        self.assertEqual(seen_as("laptop", WEB4, kind="udp"), PUBLIC4)
+        self.assertEqual(seen_as("laptop", "10.77.0.1", 53), "10.77.0.2")
+        self.assertIsNone(seen_as("laptop", LAN4))
+
+    def test_the_log_is_private(self):
+        self.start_watching()
+        self.assertEqual(self.log(), [])
+        self.assertEqual(self.log("laptop"), "000", "not a viewer")
+        self.assertEqual(self.log(page=self.page[:-1]), "403", "wrong password")
+        self.assertEqual(self.log("isp", self.page.replace("10.77.0.1", PUBLIC4)), "000")
+        settings = pathlib.Path("/run/veilrelay/inspect.json")
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+        password = self.page.split("=")[1]
+        self.assertNotIn(password, sh("ps", "axww").stdout)
+        self.assertNotIn(password, (WORK / "inspect.log").read_text())
+
+    def test_the_proxy_is_no_way_around_the_rules(self):
+        self.start_watching()
+        for client in ("laptop", "phone"):
+            self.assertIsNone(seen_as(client, "10.77.0.1", 7766))
+        self.assertIsNone(seen_as("isp", PUBLIC4, 7766))
+        # What mitmproxy itself can reach.
+        connect = ("timeout", "2", "bash", "-c")
+        for address, port, reachable in ((WEB4, 80, True), (LAN4, 80, False), ("127.0.0.1", 22, False),
+                                         (PUBLIC4, 22, False), ("169.254.169.254", 80, False),
+                                         ("10.77.0.3", 80, False)):
+            result = sh(*ns("gateway"), "setpriv", "--reuid=veilrelay-inspect", "--clear-groups",
+                        *connect, f"</dev/tcp/{address}/{port}", check=False)
+            self.assertEqual(result.returncode == 0, reachable, address)
+
+    def test_programs_that_refuse_the_certificate_still_work(self):
+        self.start_watching()
+        real, private = WORK / "real/ca.pem", WORK / "private/ca.pem"
+        self.assertFalse(self.send("laptop", real))
+        self.assertTrue(self.send("laptop", real), "the next attempt passes through")
+        # mitmproxy does not trust this server, but the program does.
+        self.send("laptop", private, "private.test", 8443)
+        self.assertTrue(self.send("laptop", private, "private.test", 8443))
+        flows = [flow for flow in self.log() if flow["type"] == "tcp"]
+        self.assertEqual({flow["comment"].split()[0] for flow in flows},
+                         {"telemetry.test", "private.test"})
+        self.assertNotIn(".test", (WORK / "inspect.log").read_text(), "this is the system's journal")
+        for flow in flows:
+            self.assertRegex(flow["comment"], r"unread\): \d+ bytes sent, \d+ bytes received$")
+
+    def test_programs_cannot_avoid_it(self):
+        self.change("[egress]", '[inspect]\nenabled = true\n[egress]')
+        self.start()
+        code = f"""
+import socket
+s = socket.create_connection(({WEB4!r}, 8080), 5)
+print("open", flush=True)
+input()
+try:
+    s.sendall(b"x")
+    print(s.recv(9))
+except ConnectionResetError:
+    print("reset")
+"""
+        old = subprocess.Popen([*ns("laptop"), sys.executable, "-c", code], text=True,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.assertEqual(old.stdout.readline(), "open\n")
+        self.addCleanup(lambda: relay("inspect", "stop"))
+        self.assertEqual(relay("inspect", "start", "laptop")[0], 0)
+        self.assertEqual(old.communicate("go\n", 10)[0], "reset\n")
+        self.assertEqual(seen_as("phone", WEB4, 443, "udp"), PUBLIC4)
+        self.assertIsNone(seen_as("laptop", WEB4, 443, "udp"))
+
+    def test_ends(self):
+        before = self.start_watching()
+        self.assertTrue(self.send("laptop", self.OWN_CA))
+        real = WORK / "real/ca.pem"
+        self.assertEqual(relay("inspect", "stop", "--keep-log")[0], 0)
+        self.assertTrue(self.send("laptop", real), "must not be intercepted")
+        self.assertEqual(len(self.log()), 1)
+        status = relay("inspect", "status")[1]
+        self.assertEqual((status["running"], status["watched"]), (True, []))
+        self.assertEqual(status["page"], before["page"])
+
+        self.assertEqual(relay("inspect", "start", "laptop")[0], 0)
+        self.assertEqual(relay("inspect", "stop")[0], 0)
+        status = relay("inspect", "status")[1]
+        self.assertEqual((status["running"], status["watched"], status["page"]), (False, [], None))
+        self.assertTrue(self.send("laptop", real))
+        self.assertEqual(self.log(), "000")
+        self.assertNotIn("veilrelay_inspect", network_settings()["firewall"])
+        self.assertFalse(pathlib.Path("/run/veilrelay/inspect.json").exists())
+        self.assertEqual(relay("down")[0], 0)
+        self.assertEqual(network_settings(), self.before)
+
+    def test_a_removed_client_leaves_no_trace(self):
+        """Otherwise the next client with its address would be watched."""
+        self.start_watching()
+        self.assertEqual(relay("peer", "remove", "laptop")[0], 0)
+        self.add("laptop")
+        self.assertEqual(relay("inspect", "status")[1]["watched"], [])
+        self.assertEqual(relay("down")[0], 0)
+        self.assertNotIn("veilrelay_inspect", network_settings()["firewall"])
+
+    def test_is_off_by_default(self):
+        self.start()
+        code, data = relay("inspect", "start", "laptop")
+        self.assertEqual(code, 1)
+        self.assertIn("turned off", data["error"])
+        self.change("[egress]", "[inspect]\nenabled = true\n[egress]")
+        self.assertIn("no client", relay("inspect", "start", "tablet")[1]["error"])
+        self.assertNotIn("veilrelay_inspect", network_settings()["firewall"])
 
 
 def main():

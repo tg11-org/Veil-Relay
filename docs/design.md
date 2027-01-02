@@ -1,6 +1,6 @@
 # Design
 
-Relay configures the WireGuard kernel module, IP forwarding and nftables. The kernel moves the packets, so after `up` no Relay process is left. The only exception is the optional [service for direct paths](#direct-paths).
+Relay configures the WireGuard kernel module, IP forwarding and nftables. The kernel moves the packets, so after `up` no Relay process is left. The only exceptions are the optional services for [direct paths](#direct-paths) and for [watching a device](#watching-a-device).
 
 ## Access
 
@@ -40,6 +40,18 @@ Off by default. With `direct.enabled`, `veilrelay direct` runs as a service and 
 - It answers at most 64 connections at a time, and 4 from one device.
 - When it stops, devices go back to the gateway.
 
+## Watching a device
+
+Off by default. With `inspect.enabled`, the operator can send the traffic of single clients through mitmproxy and read it. The [guide](inspect.md) says how, and what it shows.
+
+- Only `veilrelay inspect start NAME`, as root on the gateway, starts it. The website cannot. Other clients are never sent through mitmproxy.
+- It is no hidden way to read encrypted traffic. That works only on a device on which somebody has installed mitmproxy's certificate. Without it, the log has the names of servers and the amount of data, which the operator can see anyway.
+- The rules are in the nftables table `inet veilrelay_inspect`. The addresses of watched clients are in a set with a timeout, so the kernel ends the watching, even if every program of Relay has failed. Connections that are then still open are reset.
+- If mitmproxy ends for any reason, its service removes the table, and the client goes past it again.
+- mitmproxy runs as a user of its own, without rights, and the firewall keeps it from opening connections to the gateway, private networks and other clients. It checks the certificates of servers, and connections that it cannot check pass through, so that the program decides.
+- The log is only in memory. The page needs a random password and is open only to the clients in `inspect.viewers`. Service messages do not say where clients connect.
+- When a client is removed, its watching ends, so that the next client with the address is not watched.
+
 ## Changes
 
 `up`, `reload`, `down` and every command that changes `relay.toml` hold a lock on its directory, so they run one after another. If the running gateway cannot apply a change, Relay puts the old file back, so a change that was reported as failed never takes effect later.
@@ -56,7 +68,7 @@ The private key is in a file of its own, and Relay refuses one that other users 
 
 ## What the operator can see
 
-A Relay operator can see each client's address and destinations. Relay does not record them, with one exception: `down` writes the addresses of the connected clients to `/var/lib/veilrelay/places.json`, which only root can read, and the next `up` deletes it. `status` shows the name, the last handshake and byte counters of each client, and leaves out its network address.
+A Relay operator can see each client's address and destinations. Relay does not record them, except while [watching a device](#watching-a-device), and with one more exception: `down` writes the addresses of the connected clients to `/var/lib/veilrelay/places.json`, which only root can read, and the next `up` deletes it. `status` shows the name, the last handshake and byte counters of each client, and leaves out its network address.
 
 ## Known limits
 
@@ -75,6 +87,7 @@ A Relay operator can see each client's address and destinations. Relay does not 
 - a second firewall that keeps clients apart when the rules of Relay are missing
 - adding and removing clients without losing a packet of another client
 - a restart of the gateway, after which waiting clients can be reached at once
+- watching: what the log shows, who can open it, that nobody else is affected, and that everything ends
 - a failed start, and the exact restoration of routes, firewall and kernel settings
 
 The Veil repository has another test, with systemd, reboots, ufw, Cloak and Umbra: `integration-tests/full-tunnel.sh`.
